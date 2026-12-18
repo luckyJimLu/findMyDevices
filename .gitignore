@@ -1,0 +1,18 @@
+# Local / IDE
+local.properties
+.idea/
+*.iml
+.kotlin/
+.cxx/
+captures/
+
+# Gradle & build outputs
+.gradle/
+build/
+*/build/
+*/*/build/
+
+# Signing & OS
+*.jks
+*.keystore
+.DS_Store

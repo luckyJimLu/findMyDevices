@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FindMyDevices</string>
+    <string name="permission_title">需要近场蓝牙权限</string>
+    <string name="permission_subtitle">本应用纯离线运行，不上传任何数据。Android 12+ 仅请求蓝牙扫描与连接权限；Android 11 按系统要求使用位置权限执行蓝牙扫描。</string>
+    <string name="permission_grant_button">授予蓝牙权限</string>
+</resources>
