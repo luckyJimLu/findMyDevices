@@ -237,6 +237,55 @@ class ScannedDeviceCacheTest {
     }
 
     @Test
+    fun pruneStale_evictsExpiredNearbyResetsExpiredPairedAndKeepsFreshDevices() {
+        val cache = ScannedDeviceCache(staleTimeoutMs = 12_000L)
+        cache.seedHistoryDevices(
+            listOf(
+                device("AA:00:00:00:00:01", displayName = "Selfie", rssi = null, isHistory = true, lastSeenMs = 0L),
+            ),
+        )
+        cache.upsertAndPrune(
+            device("AA:00:00:00:00:01", displayName = "Selfie", rssi = -61, isHistory = true, lastSeenMs = 1_000L),
+            nowMs = 1_000L,
+        )
+        cache.upsertAndPrune(
+            device("AA:00:00:00:00:02", displayName = "Expired", rssi = -70, isHistory = false, lastSeenMs = 1_000L),
+            nowMs = 1_000L,
+        )
+        cache.upsertAndPrune(
+            device("AA:00:00:00:00:03", displayName = "Fresh", rssi = -65, isHistory = false, lastSeenMs = 10_000L),
+            nowMs = 10_000L,
+        )
+
+        val pruned = cache.pruneStale(nowMs = 15_000L)
+
+        assertEquals(listOf("AA:00:00:00:00:01", "AA:00:00:00:00:03"), pruned.map { it.macAddress })
+        assertEquals(null, pruned[0].rssi)
+        assertEquals(0L, pruned[0].lastSeenMs)
+        assertEquals(-65, pruned[1].rssi)
+        assertEquals(10_000L, pruned[1].lastSeenMs)
+    }
+
+    @Test
+    fun pruneStale_afterSyncRemovesUnpairedAndExpiredDevice() {
+        val cache = ScannedDeviceCache(staleTimeoutMs = 12_000L)
+        cache.seedHistoryDevices(
+            listOf(
+                device("AA:00:00:00:00:01", displayName = "Selfie", rssi = null, isHistory = true, lastSeenMs = 0L),
+            ),
+        )
+        cache.upsertAndPrune(
+            device("AA:00:00:00:00:01", displayName = "Selfie", rssi = -61, isHistory = true, lastSeenMs = 1_000L),
+            nowMs = 1_000L,
+        )
+        cache.syncHistoryDevices(emptyList())
+
+        val pruned = cache.pruneStale(nowMs = 15_000L)
+
+        assertTrue(pruned.isEmpty())
+    }
+
+    @Test
     fun clear_removesAllCachedEntries() {
         val cache = ScannedDeviceCache()
         cache.upsertAndPrune(device("AA:00:00:00:00:01", rssi = -60), 1_000L)

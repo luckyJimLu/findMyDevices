@@ -45,7 +45,7 @@ class DeviceSelectionFilterTest {
     @Test
     fun formatDeviceStatusText_formatsClassicConnectedAndRssiStates() {
         assertEquals(
-            "仅经典蓝牙",
+            "",
             formatDeviceStatusText(item("04:88:E2:DE:A8:35", "Powerbeats Wireless", hasKnownName = true, isHistory = true, isBleCapable = false, rssi = null)),
         )
         assertEquals(
@@ -56,5 +56,20 @@ class DeviceSelectionFilterTest {
             "-62 dBm",
             formatDeviceStatusText(item("AA:BB:CC:DD:EE:FF", "Fitbit Air", hasKnownName = true, isBleCapable = true, rssi = -62)),
         )
+    }
+
+    @Test
+    fun buildDeviceSubtitle_onlyShowsMacSuffixForDuplicatesOrUnnamedDevices() {
+        val uniqueNamed = item("10:71:FA:80:9B:9A", "一加 11", hasKnownName = true)
+        val duplicateNamed = item("70:86:CE:5D:4B:70", "midea", hasKnownName = true)
+        val unnamed = item("AA:BB:CC:DD:EE:FF", "未知 BLE 设备", hasKnownName = false)
+        val matched = item("AA:BB:CC:DD:EE:11", "Fitbit Air", hasKnownName = true, matchesProfile = true)
+        val classicDisconnected = item("04:88:E2:DE:A8:35", "Powerbeats Wireless", hasKnownName = true, isHistory = true, isBleCapable = false, rssi = null)
+
+        assertEquals(null, buildDeviceSubtitle(uniqueNamed, "Fitbit", hasDuplicateName = false))
+        assertEquals("4B:70", buildDeviceSubtitle(duplicateNamed, "Fitbit", hasDuplicateName = true))
+        assertEquals("EE:FF", buildDeviceSubtitle(unnamed, "Fitbit", hasDuplicateName = false))
+        assertEquals("Fitbit", buildDeviceSubtitle(matched, "Fitbit", hasDuplicateName = false))
+        assertEquals("未连接音频", buildDeviceSubtitle(classicDisconnected, "Fitbit", hasDuplicateName = false))
     }
 }

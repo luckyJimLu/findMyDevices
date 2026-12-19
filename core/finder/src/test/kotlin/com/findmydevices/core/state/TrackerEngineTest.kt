@@ -684,4 +684,149 @@ class TrackerEngineTest {
         assertEquals(FinderState.CALIBRATING_DIR, engine.finderState.value)
         assertEquals(afterReset, feedback.lastSignal)
     }
+
+    @Test
+    fun refreshDevices_syncsHistoryPrunesStaleKeepsLiveAndDoesNotRestartActiveScan() = runTest {
+        val p1Mac = "AA:BB:CC:DD:EE:01"
+        val p2Mac = "AA:BB:CC:DD:EE:02"
+        val nOldMac = "11:22:33:44:55:01"
+        val nNewMac = "11:22:33:44:55:02"
+        val clock = FakeClock(nowMs = 1_000L)
+        val scanner = FakeBleScanner()
+        val historyProvider = FakeHistoryProvider(
+            listOf(
+                HistoricalBleDevice(p1Mac, "Fitbit Air", "系统已配对", matchesActiveProfile = true, isBleCapable = true),
+            ),
+        )
+        val engine = createEngine(
+            storage = FakeDeviceStorage(SavedTargetDevice(p1Mac, "Fitbit Air")),
+            historyProvider = historyProvider,
+            scanner = scanner,
+            clock = clock,
+        )
+        runCurrent()
+        engine.startSession()
+        runCurrent()
+
+        scanner.emit(BleAdvertisingPacket(p1Mac, "Fitbit Air", rssi = -60, timestampMs = 1_000L))
+        scanner.emit(BleAdvertisingPacket(nOldMac, "Old Nearby", rssi = -72, timestampMs = 1_000L))
+        runCurrent()
+
+        clock.nowMs = 10_000L
+        scanner.emit(BleAdvertisingPacket(nNewMac, "Fresh Nearby", rssi = -68, timestampMs = 10_000L))
+        runCurrent()
+
+        clock.nowMs = 15_000L
+        historyProvider.devices = historyProvider.devices + HistoricalBleDevice(
+            p2Mac,
+            "New Paired Audio",
+            "系统已配对",
+            matchesActiveProfile = false,
+            isBleCapable = false,
+            isConnectedAudioOutput = true,
+        )
+        val beforeResult = engine.finderResult.value
+        val beforeState = engine.finderState.value
+
+        engine.refreshDevices()
+        runCurrent()
+
+        assertEquals(1, scanner.startCount)
+        assertEquals(0, scanner.stopCount)
+        val byMac = engine.scannedDevices.value.associateBy { it.macAddress }
+        assertNull(byMac[nOldMac])
+        assertEquals(-68, byMac[nNewMac]?.rssi)
+        assertTrue(byMac.containsKey(p1Mac))
+        assertNull(byMac[p1Mac]?.rssi)
+        assertTrue(byMac.containsKey(p2Mac))
+        assertEquals(true, byMac[p2Mac]?.isConnectedAudioOutput)
+        assertEquals(p1Mac, engine.lockedDevice.value?.macAddress)
+        assertEquals(beforeResult, engine.finderResult.value)
+        assertEquals(beforeState, engine.finderState.value)
+    }
+
+    @Test
+    fun refreshDevices_recoversStoppedScanWhenSessionActiveAndSkipsWhenInactive() = runTest {
+        val scanner = FakeBleScanner().apply { closeImmediately = true }
+        val engine = createEngine(scanner = scanner)
+        runCurrent()
+
+        // Session not active -> must not start scan
+        engine.refreshDevices()
+        runCurrent()
+        assertEquals(0, scanner.startCount)
+
+        // Start session while scanner closes immediately (e.g. Bluetooth was off)
+        engine.startSession()
+        runCurrent()
+        assertEquals(1, scanner.startCount)
+        assertEquals(1, scanner.stopCount)
+
+        // Scanner becomes available -> refreshDevices recovers scan
+        scanner.closeImmediately = false
+        engine.refreshDevices()
+        runCurrent()
+        assertEquals(2, scanner.startCount)
+        assertEquals(1, scanner.stopCount)
+
+        scanner.emit(BleAdvertisingPacket("11:22:33:44:55:99", "Recovered Device", rssi = -64, timestampMs = 1_500L))
+        runCurrent()
+        assertTrue(engine.scannedDevices.value.any { it.macAddress == "11:22:33:44:55:99" })
+
+        // Calling refreshDevices again while scan is active must NOT restart it
+        engine.refreshDevices()
+        runCurrent()
+        assertEquals(2, scanner.startCount)
+        assertEquals(1, scanner.stopCount)
+    }
+
+    @Test
+    fun refreshDevices_keepsAudioRingingWhenStillConnectedAndStopsWhenDisconnected() = runTest {
+        val a1Mac = "04:88:E2:DE:A8:35"
+        val historyProvider = FakeHistoryProvider(
+            listOf(
+                HistoricalBleDevice(
+                    a1Mac,
+                    "Powerbeats Wireless",
+                    "系统已配对",
+                    matchesActiveProfile = false,
+                    isBleCapable = false,
+                    isConnectedAudioOutput = true,
+                ),
+            ),
+        )
+        val ringer = FakeAudioDeviceRinger()
+        val engine = createEngine(
+            storage = FakeDeviceStorage(null),
+            historyProvider = historyProvider,
+            audioDeviceRinger = ringer,
+        )
+        runCurrent()
+
+        val audioDevice = engine.scannedDevices.value.single()
+        assertTrue(engine.toggleAudioRing(audioDevice))
+        assertEquals(a1Mac, engine.ringingDeviceMac.value)
+
+        // Still connected -> keep ringing
+        engine.refreshDevices()
+        runCurrent()
+        assertEquals(a1Mac, engine.ringingDeviceMac.value)
+        assertEquals(0, ringer.stopCount)
+
+        // Disconnected -> stop ringing
+        historyProvider.devices = listOf(
+            HistoricalBleDevice(
+                a1Mac,
+                "Powerbeats Wireless",
+                "系统已配对",
+                matchesActiveProfile = false,
+                isBleCapable = false,
+                isConnectedAudioOutput = false,
+            ),
+        )
+        engine.refreshDevices()
+        runCurrent()
+        assertNull(engine.ringingDeviceMac.value)
+        assertEquals(1, ringer.stopCount)
+    }
 }

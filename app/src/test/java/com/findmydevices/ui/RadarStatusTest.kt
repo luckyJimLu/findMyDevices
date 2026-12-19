@@ -10,19 +10,19 @@ class RadarStatusTest {
     @Test
     fun map_returnsExpectedCopyForEveryFinderState() {
         assertEquals(
-            RadarStatus("正在搜寻设备", "保持蓝牙开启，向设备可能所在的区域移动"),
+            RadarStatus("正在搜寻", "慢慢四处走动"),
             RadarStatusMapper.map(FinderState.SEARCHING),
         )
         assertEquals(
-            RadarStatus("就在眼前", "已进入 0.5 米内，留意手机震动提示"),
+            RadarStatus("就在眼前", "留意震动提示"),
             RadarStatusMapper.map(FinderState.PROXIMITY_ALERT),
         )
         assertEquals(
-            RadarStatus("原地缓慢转一圈", "手持手机旋转以建立空间方向"),
+            RadarStatus("缓慢转一圈", "建立空间方向"),
             RadarStatusMapper.map(FinderState.CALIBRATING_DIR),
         )
         assertEquals(
-            RadarStatus("沿箭头前进", "音调越急促代表越接近目标"),
+            RadarStatus("沿箭头前进", "声音越快越近"),
             RadarStatusMapper.map(FinderState.TRACKING),
         )
     }

@@ -39,6 +39,7 @@ class CoreBaselineTest {
         assertEquals(12_000L, config.staleDeviceTimeoutMs)
         assertEquals(350L, config.gattRssiPollIntervalMs)
         assertEquals(2_000L, config.bleAdSilenceFallbackMs)
+        assertEquals(500L, config.deviceRefreshMinDurationMs)
     }
 
     @Test

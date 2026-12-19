@@ -21,12 +21,16 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,11 +66,31 @@ internal fun filterSelectableDevices(
 
 internal fun formatDeviceStatusText(device: ScannedBleDevice): String =
     when {
-        !device.isBleCapable -> "仅经典蓝牙"
+        !device.isBleCapable -> ""
         device.rssi != null -> "${device.rssi} dBm"
         else -> "已连接"
     }
 
+internal fun buildDeviceSubtitle(
+    device: ScannedBleDevice,
+    activeProfileName: String,
+    hasDuplicateName: Boolean,
+): String? {
+    if (!device.isBleCapable) {
+        return if (device.isConnectedAudioOutput) "已连接音频" else "未连接音频"
+    }
+    val parts = buildList {
+        if (!device.hasKnownName || hasDuplicateName) {
+            add(RadarStatusMapper.shortMacSuffix(device.macAddress))
+        }
+        if (device.matchesActiveProfile && activeProfileName.isNotBlank()) {
+            add(activeProfileName)
+        }
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DevicesScreen(
     devices: List<ScannedBleDevice>,
@@ -77,14 +101,31 @@ fun DevicesScreen(
     modifier: Modifier = Modifier,
     ringingDeviceMac: String? = null,
     onToggleAudioRing: (ScannedBleDevice) -> Unit = {},
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
 ) {
     var showUnnamedDevices by remember { mutableStateOf(false) }
+    val pullToRefreshState = rememberPullToRefreshState()
 
-    val visibleDevices = remember(devices, showUnnamedDevices) {
-        filterSelectableDevices(devices, showUnnamedDevices)
+    val visibleDevices = remember(devices, showUnnamedDevices, lockedDevice) {
+        filterSelectableDevices(devices, showUnnamedDevices).filterNot {
+            DeviceMatcher.isSameMac(it.macAddress, lockedDevice?.macAddress)
+        }
     }
-    val unnamedCount = remember(devices) {
-        devices.count { !it.hasKnownName && !it.isSystemPairedHistory && !it.matchesActiveProfile }
+    val duplicateNames = remember(visibleDevices) {
+        visibleDevices
+            .groupingBy { it.displayName }
+            .eachCount()
+            .filterValues { it > 1 }
+            .keys
+    }
+    val unnamedCount = remember(devices, lockedDevice) {
+        devices.count {
+            !it.hasKnownName &&
+                !it.isSystemPairedHistory &&
+                !it.matchesActiveProfile &&
+                !DeviceMatcher.isSameMac(it.macAddress, lockedDevice?.macAddress)
+        }
     }
     val pairedDevices = remember(visibleDevices) {
         visibleDevices.filter { it.isSystemPairedHistory }
@@ -98,116 +139,41 @@ fun DevicesScreen(
         }
     }
 
-    LazyColumn(
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        state = pullToRefreshState,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullToRefreshState,
+                isRefreshing = isRefreshing,
+                modifier = Modifier.align(Alignment.TopCenter),
+                containerColor = InstrumentSurface,
+                color = SignalCobalt,
+            )
+        },
         modifier = modifier
             .fillMaxSize()
             .background(InstrumentCanvas),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        item(key = "header") {
-            Column {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            item(key = "header") {
                 Text(
                     text = "设备",
                     color = InkPrimary,
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "选择一台蓝牙设备开始寻物",
-                    color = InkSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
             }
-        }
 
-        if (lockedDevice != null) {
-            item(key = "current_target") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionTitle(text = "当前追踪")
-                    Surface(
-                        color = InstrumentSurface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, InstrumentDivider),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = lockedDevice.deviceName,
-                                    color = InkPrimary,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = lockedLiveRssi?.let { "$it dBm" } ?: lockedDevice.macAddress,
-                                    color = if (lockedLiveRssi != null) InkSecondary else InkTertiary,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                )
-                            }
-                            TextButton(onClick = onForgetDevice) {
-                                Text(
-                                    text = "忘记",
-                                    color = DangerCrimson,
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (pairedDevices.isNotEmpty()) {
-            item(key = "paired_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionTitle(text = "系统已配对")
-                    GroupedDeviceList(
-                        devices = pairedDevices,
-                        currentLockedMac = lockedDevice?.macAddress,
-                        activeProfileName = activeProfileName,
-                        ringingDeviceMac = ringingDeviceMac,
-                        onSelectDevice = onSelectDevice,
-                        onToggleAudioRing = onToggleAudioRing,
-                    )
-                }
-            }
-        }
-
-        item(key = "nearby_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SectionTitle(text = "附近蓝牙设备")
-                    if (unnamedCount > 0) {
-                        Text(
-                            text = if (showUnnamedDevices) "隐藏无名" else "显示无名 ($unnamedCount)",
-                            color = SignalCobalt,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier
-                                .clickable { showUnnamedDevices = !showUnnamedDevices }
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-
-                when {
-                    devices.isEmpty() -> {
+            if (lockedDevice != null) {
+                item(key = "current_target") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionTitle(text = "当前追踪")
                         Surface(
                             color = InstrumentSurface,
                             shape = RoundedCornerShape(12.dp),
@@ -217,53 +183,133 @@ fun DevicesScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 24.dp),
+                                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                CircularProgressIndicator(
-                                    color = SignalCobalt,
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(
-                                    text = "正在扫描周围蓝牙设备",
-                                    color = InkSecondary,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = lockedDevice.deviceName,
+                                        color = InkPrimary,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = lockedLiveRssi?.let { "$it dBm" } ?: "等待信号",
+                                        color = if (lockedLiveRssi != null) InkSecondary else InkTertiary,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    )
+                                }
+                                TextButton(onClick = onForgetDevice) {
+                                    Text(
+                                        text = "忘记",
+                                        color = DangerCrimson,
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
                             }
                         }
                     }
+                }
+            }
 
-                    nearbyDevices.isEmpty() -> {
-                        Surface(
-                            color = InstrumentSurface,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, InstrumentDivider),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = if (unnamedCount > 0) {
-                                    "暂未发现带名称的附近设备，可点右上角展开无名信号"
-                                } else {
-                                    "暂未发现其他附近蓝牙设备"
-                                },
-                                color = InkSecondary,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(16.dp),
-                            )
-                        }
-                    }
-
-                    else -> {
+            if (pairedDevices.isNotEmpty()) {
+                item(key = "paired_section") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionTitle(text = "已配对")
                         GroupedDeviceList(
-                            devices = nearbyDevices,
+                            devices = pairedDevices,
+                            duplicateNames = duplicateNames,
                             currentLockedMac = lockedDevice?.macAddress,
                             activeProfileName = activeProfileName,
                             ringingDeviceMac = ringingDeviceMac,
                             onSelectDevice = onSelectDevice,
                             onToggleAudioRing = onToggleAudioRing,
                         )
+                    }
+                }
+            }
+
+            item(key = "nearby_section") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionTitle(text = "附近设备")
+
+                    when {
+                        devices.isEmpty() -> {
+                            Surface(
+                                color = InstrumentSurface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, InstrumentDivider),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = SignalCobalt,
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = "正在扫描周围设备",
+                                        color = InkSecondary,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
+                        }
+
+                        nearbyDevices.isEmpty() -> {
+                            Surface(
+                                color = InstrumentSurface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, InstrumentDivider),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "暂未发现附近设备",
+                                    color = InkSecondary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            }
+                        }
+
+                        else -> {
+                            GroupedDeviceList(
+                                devices = nearbyDevices,
+                                duplicateNames = duplicateNames,
+                                currentLockedMac = lockedDevice?.macAddress,
+                                activeProfileName = activeProfileName,
+                                ringingDeviceMac = ringingDeviceMac,
+                                onSelectDevice = onSelectDevice,
+                                onToggleAudioRing = onToggleAudioRing,
+                            )
+                        }
+                    }
+
+                    if (unnamedCount > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            TextButton(onClick = { showUnnamedDevices = !showUnnamedDevices }) {
+                                Text(
+                                    text = if (showUnnamedDevices) "隐藏无名设备" else "显示无名设备 ($unnamedCount)",
+                                    color = InkSecondary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -284,6 +330,7 @@ private fun SectionTitle(text: String) {
 @Composable
 private fun GroupedDeviceList(
     devices: List<ScannedBleDevice>,
+    duplicateNames: Set<String>,
     currentLockedMac: String?,
     activeProfileName: String,
     ringingDeviceMac: String?,
@@ -301,6 +348,7 @@ private fun GroupedDeviceList(
                 val isSelected = DeviceMatcher.isSameMac(device.macAddress, currentLockedMac)
                 DeviceRow(
                     device = device,
+                    hasDuplicateName = device.displayName in duplicateNames,
                     activeProfileName = activeProfileName,
                     isSelected = isSelected,
                     ringingDeviceMac = ringingDeviceMac,
@@ -322,6 +370,7 @@ private fun GroupedDeviceList(
 @Composable
 private fun DeviceRow(
     device: ScannedBleDevice,
+    hasDuplicateName: Boolean,
     activeProfileName: String,
     isSelected: Boolean,
     ringingDeviceMac: String?,
@@ -333,11 +382,10 @@ private fun DeviceRow(
     val isRinging = canRingAudio && DeviceMatcher.isSameMac(device.macAddress, ringingDeviceMac)
     val titleColor = if (isSelectable || canRingAudio) InkPrimary else InkTertiary
 
-    val subtitle = buildString {
-        append(device.macAddress)
-        if (isSelectable && device.matchesActiveProfile) {
-            append("  $activeProfileName")
-        }
+    val subtitle = if (isRinging) {
+        "正在播放寻物音…"
+    } else {
+        buildDeviceSubtitle(device, activeProfileName, hasDuplicateName)
     }
     val rssi = device.rssi
     val rssiText = formatDeviceStatusText(device)
@@ -365,35 +413,23 @@ private fun DeviceRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                color = InkTertiary,
-                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!isSelectable) {
+            if (subtitle != null) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = when {
-                        isRinging -> "正在向耳机渐强播放寻物音…"
-                        canRingAudio -> "仅经典蓝牙 · 已连接音频，可响铃定位"
-                        else -> "未连接音频，暂不支持 BLE 寻物"
-                    },
+                    text = subtitle,
                     color = when {
                         isRinging -> SignalCobalt
                         canRingAudio -> InkSecondary
                         else -> InkTertiary
                     },
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Spacer(modifier = Modifier.width(12.dp))
         if (canRingAudio) {
+            Spacer(modifier = Modifier.width(12.dp))
             Surface(
                 color = if (isRinging) {
                     DangerCrimson.copy(alpha = 0.12f)
@@ -413,27 +449,30 @@ private fun DeviceRow(
                         } else {
                             Icons.AutoMirrored.Rounded.VolumeUp
                         },
-                        contentDescription = if (isRinging) "停止响铃" else "播放寻物音",
+                        contentDescription = if (isRinging) "停止" else "响铃",
                         tint = if (isRinging) DangerCrimson else SignalCobalt,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (isRinging) "停止响铃" else "播放寻物音",
+                        text = if (isRinging) "停止" else "响铃",
                         color = if (isRinging) DangerCrimson else SignalCobalt,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
                     )
                 }
             }
-        } else {
+        } else if (rssiText.isNotEmpty() || (isSelected && isSelectable)) {
+            Spacer(modifier = Modifier.width(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = rssiText,
-                    color = rssiColor,
-                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.Medium,
-                )
+                if (rssiText.isNotEmpty()) {
+                    Text(
+                        text = rssiText,
+                        color = rssiColor,
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
                 if (isSelected && isSelectable) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Icon(

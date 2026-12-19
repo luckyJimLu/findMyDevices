@@ -17,23 +17,23 @@ object RadarStatusMapper {
     fun map(state: FinderState): RadarStatus =
         when (state) {
             FinderState.SEARCHING -> RadarStatus(
-                title = "正在搜寻设备",
-                subtitle = "保持蓝牙开启，向设备可能所在的区域移动",
+                title = "正在搜寻",
+                subtitle = "慢慢四处走动",
             )
 
             FinderState.PROXIMITY_ALERT -> RadarStatus(
                 title = "就在眼前",
-                subtitle = "已进入 0.5 米内，留意手机震动提示",
+                subtitle = "留意震动提示",
             )
 
             FinderState.CALIBRATING_DIR -> RadarStatus(
-                title = "原地缓慢转一圈",
-                subtitle = "手持手机旋转以建立空间方向",
+                title = "缓慢转一圈",
+                subtitle = "建立空间方向",
             )
 
             FinderState.TRACKING -> RadarStatus(
                 title = "沿箭头前进",
-                subtitle = "音调越急促代表越接近目标",
+                subtitle = "声音越快越近",
             )
         }
 

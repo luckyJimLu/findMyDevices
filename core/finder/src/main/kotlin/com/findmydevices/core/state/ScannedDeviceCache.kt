@@ -82,7 +82,16 @@ class ScannedDeviceCache(
         }
         val incoming = device.copy(macAddress = normalizedMac)
         entries[normalizedMac] = mergeMetadata(entries[normalizedMac], incoming)
+        pruneStaleEntries(nowMs)
+        return sortedSnapshot()
+    }
 
+    fun pruneStale(nowMs: Long): List<ScannedBleDevice> {
+        pruneStaleEntries(nowMs)
+        return sortedSnapshot()
+    }
+
+    private fun pruneStaleEntries(nowMs: Long) {
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
@@ -92,11 +101,10 @@ class ScannedDeviceCache(
                     entry.setValue(item.copy(rssi = null, lastSeenMs = 0L))
                 } else {
                     iterator.remove()
+                    orderByMac.remove(entry.key)
                 }
             }
         }
-
-        return sortedSnapshot()
     }
 
     fun updateLiveRssiIfPresent(macAddress: String, rssi: Int, nowMs: Long): List<ScannedBleDevice> {

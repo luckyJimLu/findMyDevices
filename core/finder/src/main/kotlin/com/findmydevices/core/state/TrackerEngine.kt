@@ -146,10 +146,17 @@ class TrackerEngine(
     }
 
     fun refreshKnownDevices() {
-        refreshSystemHistory()
+        refreshSystemHistory(pruneStale = true)
     }
 
-    private fun refreshSystemHistory(): List<HistoricalBleDevice> {
+    fun refreshDevices() {
+        refreshSystemHistory(pruneStale = true)
+        synchronized(stateLock) {
+            ensureScanRunningLocked()
+        }
+    }
+
+    private fun refreshSystemHistory(pruneStale: Boolean = false): List<HistoricalBleDevice> {
         val history = historyProvider.getKnownDevices(activeProfile)
         val historyMap = history.associateBy { DeviceMatcher.normalizeMac(it.macAddress) }
         val seeded = history.map {
@@ -166,9 +173,15 @@ class TrackerEngine(
                 isConnectedAudioOutput = it.isConnectedAudioOutput,
             )
         }
+        val nowMs = if (pruneStale) clock.elapsedRealtimeMs() else 0L
         synchronized(stateLock) {
             systemHistoryMap = historyMap
-            _scannedDevices.value = scannedDeviceCache.syncHistoryDevices(seeded)
+            val synced = scannedDeviceCache.syncHistoryDevices(seeded)
+            _scannedDevices.value = if (pruneStale) {
+                scannedDeviceCache.pruneStale(nowMs)
+            } else {
+                synced
+            }
         }
         val activeRingMac = audioDeviceRinger?.ringingMacAddress?.value
         if (activeRingMac != null) {
@@ -188,18 +201,24 @@ class TrackerEngine(
         }
         if (!shouldStart) return
 
-        refreshSystemHistory()
+        refreshSystemHistory(pruneStale = true)
 
         synchronized(stateLock) {
             if (!isSessionActive) return
             yawSource.start()
             feedbackEngine.start()
-            scanJob = scope.launch {
-                bleScanner.scanPackets().collect { packet ->
-                    handlePacket(packet)
-                }
-            }
+            ensureScanRunningLocked()
             syncGattPollingLocked()
+        }
+    }
+
+    private fun ensureScanRunningLocked() {
+        if (!isSessionActive) return
+        if (scanJob?.isActive == true) return
+        scanJob = scope.launch {
+            bleScanner.scanPackets().collect { packet ->
+                handlePacket(packet)
+            }
         }
     }
 

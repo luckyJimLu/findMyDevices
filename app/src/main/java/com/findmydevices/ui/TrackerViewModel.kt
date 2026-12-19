@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +45,7 @@ data class TrackerUiState(
     val activeConfig: FinderConfig = FinderConfig(),
     val isUsingGattPolling: Boolean = false,
     val ringingDeviceMac: String? = null,
+    val isRefreshingDevices: Boolean = false,
 )
 
 /**
@@ -57,6 +59,8 @@ class TrackerViewModel internal constructor(
     private val engineScope = CoroutineScope(viewModelScope.coroutineContext + engineJob)
     private val engine: TrackerEngine = engineFactory(engineScope)
     private val selectedTab = MutableStateFlow(AppTab.FINDER)
+    private val isRefreshingDevices = MutableStateFlow(false)
+    private var refreshDevicesJob: Job? = null
     private var hasAppliedInitialTab = false
 
     private data class EngineSnapshot(
@@ -72,6 +76,7 @@ class TrackerViewModel internal constructor(
         val currentYawDeg: Float,
         val isSensorAccuracyUnreliable: Boolean,
         val selectedTab: AppTab,
+        val isRefreshingDevices: Boolean,
     )
 
     private data class CalibrationSnapshot(
@@ -115,12 +120,14 @@ class TrackerViewModel internal constructor(
         engine.currentYawDeg,
         engine.isSensorAccuracyUnreliable,
         selectedTab,
-    ) { scanned, yaw, unreliable, tab ->
+        isRefreshingDevices,
+    ) { scanned, yaw, unreliable, tab, refreshing ->
         EnvironmentSnapshot(
             scannedDevices = scanned,
             currentYawDeg = yaw,
             isSensorAccuracyUnreliable = unreliable,
             selectedTab = tab,
+            isRefreshingDevices = refreshing,
         )
     }
 
@@ -158,6 +165,7 @@ class TrackerViewModel internal constructor(
             activeConfig = calSnap.activeConfig,
             isUsingGattPolling = calSnap.isUsingGattPolling,
             ringingDeviceMac = calSnap.ringingDeviceMac,
+            isRefreshingDevices = envSnap.isRefreshingDevices,
         )
     }.stateIn(
         scope = engineScope,
@@ -170,7 +178,29 @@ class TrackerViewModel internal constructor(
     }
 
     fun onForegroundPause() {
+        val activeRefresh = refreshDevicesJob
+        refreshDevicesJob = null
+        isRefreshingDevices.value = false
+        activeRefresh?.cancel()
         engine.stopSession()
+    }
+
+    fun refreshDevices() {
+        if (isRefreshingDevices.value) return
+        isRefreshingDevices.value = true
+        val minDurationMs = engine.activeConfig.value.deviceRefreshMinDurationMs
+        refreshDevicesJob = engineScope.launch {
+            val currentJob = coroutineContext[Job]
+            try {
+                engine.refreshDevices()
+                delay(minDurationMs)
+            } finally {
+                if (refreshDevicesJob === currentJob) {
+                    refreshDevicesJob = null
+                    isRefreshingDevices.value = false
+                }
+            }
+        }
     }
 
     fun toggleMute() {

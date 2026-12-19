@@ -5,11 +5,11 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-// 日光冷矿灰精密仪器色板
-val InstrumentCanvas = Color(0xFFF3F4F6)
+// 冷瓷蓝灰精密仪器色板
+val InstrumentCanvas = Color(0xFFEEF2F6)
 val InstrumentSurface = Color(0xFFFFFFFF)
-val InstrumentSurfaceSubtle = Color(0xFFE9ECF1)
-val InstrumentDivider = Color(0xFFE2E6EC)
+val InstrumentSurfaceSubtle = Color(0xFFE3E9F0)
+val InstrumentDivider = Color(0xFFDCE3EC)
 
 val InkPrimary = Color(0xFF11161D)
 val InkSecondary = Color(0xFF5B6573)

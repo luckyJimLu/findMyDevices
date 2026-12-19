@@ -90,7 +90,7 @@
 ### 2.2 核心数据模型（`:core:finder/model`）
 
 - `DeviceProfile(id, displayName, serviceUuids, nameKeywords)`：内置 `DeviceProfiles.Fitbit`（UUID `0000fd62-0000-1000-8000-00805f9b34fb`，关键词 `Fitbit`, `Air`, `Charge`, `Inspire`，忽略大小写）。
-- `FinderConfig`：集中管理 Kalman（`x0`, `p0`, `q`, `r`）、扇区（`sectorCount = 12`, `sigmaDeg = 25.0`, `tauMs = 8000.0`, `minSpatialWeight = 0.15`, `maxEmaAlpha = 0.40`, `maxSectorWeight = 4.0`, `peakSwitchHysteresisDb = 2.0`, `azimuthSmoothingAlpha = 0.25`）、距离模型（家庭默认 `refRssiAt1m = -68.0`, `pathLossExponent = 2.7`）、状态阈值与扫描 TTL（`12_000L`）。
+- `FinderConfig`：集中管理 Kalman（`x0`, `p0`, `q`, `r`）、扇区（`sectorCount = 12`, `sigmaDeg = 25.0`, `tauMs = 8000.0`, `minSpatialWeight = 0.15`, `maxEmaAlpha = 0.40`, `maxSectorWeight = 4.0`, `peakSwitchHysteresisDb = 2.0`, `azimuthSmoothingAlpha = 0.25`）、距离模型（家庭默认 `refRssiAt1m = -68.0`, `pathLossExponent = 2.7`）、状态阈值、扫描 TTL（`12_000L`）与设备页下拉刷新最短展示时长（`deviceRefreshMinDurationMs = 500L`）。
 - `CalibrationPresets` / `CalibrationSettings`：提供通用家庭（`-68 / 2.7`）、手环防丢器（`-72 / 2.8`）、蓝牙耳机（`-66 / 2.6`）、手机音箱（`-62 / 2.5`）四套预设及 1 米实测基准覆盖。
 - `HistoricalBleDevice(macAddress, name, sourceLabel, matchesActiveProfile, isBleCapable, isConnectedAudioOutput)`
 - `ScannedBleDevice(macAddress, displayName, rssi?, matchesActiveProfile, isSystemPairedHistory, historySourceLabel, lastSeenMs, hasKnownName, isBleCapable, isConnectedAudioOutput)`
@@ -101,7 +101,7 @@
 ### 2.3 UDF 核心数据流
 
 1. `SensorYawProvider` 以 `SENSOR_DELAY_GAME`（~50 Hz）更新当前手机偏航角 `θ_yaw`。
-2. 初始化、前台恢复（`startSession()`）与切换至“设备” Tab 时均会增量同步系统已配对、后台 GATT 已连接与已连接 A2DP 音频输出设备：保留已发现 BLE 设备的实时 RSSI；BLE 设备（`isBleCapable = true`）预置为 `rssi = null`（待测），纯经典蓝牙（`[BR/EDR]`，`isBleCapable = false`）保留在已配对分区但不参与 P2 自动锁定、BLE 雷达选中或 GATT 轮询；前台恢复时启动一次 `SCAN_MODE_LOW_LATENCY` 全量扫描，普通未知设备超过 `12_000 ms` 未见即剔除，已配对历史设备保留在顶部并回退为 `rssi = null`。
+2. 初始化、前台恢复（`startSession()`）、切换至“设备” Tab 与设备页下拉刷新（`TrackerEngine.refreshDevices()`）均会增量同步系统已配对、后台 GATT 已连接与已连接 A2DP 音频输出设备：保留已发现 BLE 设备的实时 RSSI；BLE 设备（`isBleCapable = true`）预置为 `rssi = null`（待测），纯经典蓝牙（`[BR/EDR]`，`isBleCapable = false`）保留在已配对分区但不参与 P2 自动锁定、BLE 雷达选中或 GATT 轮询；前台恢复、切页与下拉刷新时立即清理超过 `12_000 ms` 未见的普通未知设备（已配对历史设备保留在顶部并回退为 `rssi = null`）；前台恢复与下拉刷新仅在扫描协程未处于活跃态时安全拉起 `SCAN_MODE_LOW_LATENCY` 全量扫描（扫描活跃时绝不停止重启）。
 3. 列表保留已知名称/画像的粘性元数据，按 `isSystemPairedHistory` 降序 → `isBleCapable` 降序 → `isConnectedAudioOutput` 降序 → `matchesActiveProfile` 降序 → `hasKnownName` 降序 → 首次发现顺序稳定排列（不随实时 RSSI 跳动）发射至 UI；设备页默认隐藏无名信号并支持一键展开。
 4. 若广播包 MAC 命中 `lockedDevice`，`TrackerEngine` 读取当前偏航角并调用 `BleDirectionFinder.update(rssi, yawDeg, nowMs)`，产出 `FinderResult` 与 `FinderState` 同步驱动 Compose 雷达与 `ProximityBeeper`；若锁定的 BLE 设备已连接且停止发广播（静默超过 `2_000 ms` 或历史设备冷启动无广播），自动切换 `ConnectedRssiPoller` 通过 `BluetoothGatt.readRemoteRssi()` 轮询并驱动算法与蜂鸣，一旦被动广播恢复或退出页面立即释放 GATT。对已连接 A2DP 音频的纯经典蓝牙设备，用户点击“播放寻物音”时由 `AndroidAudioDeviceRinger` 经 `AudioTrack.setPreferredDevice()` 定向输出 2200→3600 Hz 双脉冲渐强线性扫频音（6 个周期从 15% 升至 100%，60 秒自动停止，断连/切后台/锁定目标即停，期间抑制 BLE 蜂鸣避免混音）。
 
@@ -177,9 +177,9 @@
 
 - **`TrackerHostScreen`**：宿主脚手架，底部固定三等分导航栏（`寻物` / `设备` / `校准`），切换 Tab 不中断单次全量 BLE 扫描。
 - **`DeviceRadarScreen`（寻物）**：顶部仅保留目标设备标题（点击跳转设备页）与单个静音开关；中央为陶瓷白精密指南针表盘（36 格刻度、环形 12 扇区热度带按 `-phoneYawDeg` 旋转、内圈细参考环、仅 `SEARCHING` 态保留缓慢扩散波纹、顶部固定朝向标记、对 `targetAbsoluteAzimuth` 做无过冲弹簧 `dampingRatio = 1.0f, stiffness = 180f` 后实时减去 50 Hz `phoneYawDeg` 的指针与近场确认中心）；底部展示大号等宽距离读数（`tnum`）、简洁行动提示及细线分隔的信号/方向把握页脚。`ProximityBeeper` 同步读取实时 `yaw` 重算对齐谐波触发角。
-- **`DevicesScreen`（设备）**：独立设备发现与管理页，按“当前追踪 / 系统已配对 / 附近蓝牙设备”分区，使用 `1 dp` 细线分隔列表；支持选择 BLE 设备锁定（自动切回寻物页）、忘记当前设备及展开/隐藏无名信号；纯经典蓝牙已配对设备禁止作为雷达目标选中，若已连接 A2DP 音频则提供“播放寻物音 / 停止响铃”按钮，未连接音频时置灰标注“未连接音频，暂不支持 BLE 寻物”。
+- **`DevicesScreen`（设备）**：独立设备发现与管理页，支持原生下拉刷新（Material 3 `PullToRefreshBox`，白底 `#FFFFFF` + 钴蓝 `#1C5CFF` 指示器，最短停留 `500 ms` 后自动收起；刷新同步系统配对/GATT/A2DP 状态、清理超时残留并仅在扫描中断时恢复扫描，不打断追踪与仍连接的音频响铃）；按“当前追踪 / 系统已配对 / 附近蓝牙设备”分区，使用 `1 dp` 细线分隔列表；支持选择 BLE 设备锁定（自动切回寻物页）、忘记当前设备及展开/隐藏无名信号；纯经典蓝牙已配对设备禁止作为雷达目标选中，若已连接 A2DP 音频则提供“播放寻物音 / 停止响铃”按钮，未连接音频时置灰标注“未连接音频，暂不支持 BLE 寻物”。
 - **`CalibrationScreen`（校准）**：独立校准工作台，聚合实时读数监视（当前信号、手机朝向角、测距通道）、1 米实测距离标定、**独立方向校准（`TrackerEngine.resetDirectionCalibration()` 清空 12 扇区方向图但保留目标与滤波 RSSI）**与设备类型预设单选。
-- **配色基线（日光冷矿灰精密仪器）**：画布 `#F3F4F6`、表面 `#FFFFFF`、弱底 `#E9ECF1`、结构细线 `#E2E6EC`、主文字 `#11161D`、次文字 `#5B6573`、弱文字 `#8C95A3`、追踪钴蓝 `#1C5CFF`、近场绿 `#0F9D58`、提示琥珀 `#C97A00`、危险红 `#C93434`。
+- **配色基线（冷瓷蓝灰精密仪器）**：画布 `#EEF2F6`、表面 `#FFFFFF`、弱底 `#E3E9F0`、结构细线 `#DCE3EC`、主文字 `#11161D`、次文字 `#5B6573`、弱文字 `#8C95A3`、追踪钴蓝 `#1C5CFF`、近场绿 `#0F9D58`、提示琥珀 `#C97A00`、危险红 `#C93434`。
 
 ### 5.3 权限与资源清理清单
 

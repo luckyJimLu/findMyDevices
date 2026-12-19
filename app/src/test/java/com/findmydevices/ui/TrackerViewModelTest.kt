@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -143,6 +144,7 @@ class TrackerViewModelTest {
         scanner: FakeBleScanner = FakeBleScanner(),
         yawSource: FakeYawSource = FakeYawSource(),
         feedback: FakeFeedbackEngine = FakeFeedbackEngine(),
+        clock: Clock = Clock { 1_000L },
         audioDeviceRinger: AudioDeviceRinger? = null,
     ): TrackerViewModel = TrackerViewModel(
         engineFactory = { scope ->
@@ -153,7 +155,7 @@ class TrackerViewModelTest {
                 yawSource = yawSource,
                 feedbackEngine = feedback,
                 deviceStorage = storage,
-                clock = Clock { 1_000L },
+                clock = clock,
                 activeProfile = DeviceProfiles.Fitbit,
                 audioDeviceRinger = audioDeviceRinger,
             )
@@ -376,6 +378,83 @@ class TrackerViewModelTest {
 
         assertEquals(3, viewModel.uiState.value.scannedDevices.size)
         assertEquals("AA:BB:CC:DD:EE:88", viewModel.uiState.value.scannedDevices.first().macAddress)
+
+        viewModel.clearForTest()
+    }
+
+    @Test
+    fun refreshDevices_updatesListGuardsDuplicateCallsAndAutoDismisses() = runTest(mainDispatcher) {
+        var currentHistory = listOf(
+            HistoricalBleDevice("AA:BB:CC:DD:EE:01", "Selfie", "系统已配对", isBleCapable = true),
+        )
+        var historyQueries = 0
+        val viewModel = createViewModel(
+            storage = FakeDeviceStorage(null),
+            historyProvider = KnownDeviceHistoryProvider {
+                historyQueries += 1
+                currentHistory
+            },
+        )
+        runCurrent()
+        viewModel.onForegroundResume()
+        runCurrent()
+
+        currentHistory = currentHistory + HistoricalBleDevice(
+            "AA:BB:CC:DD:EE:02",
+            "Fitbit Charge",
+            "系统已配对",
+            matchesActiveProfile = true,
+            isBleCapable = true,
+        )
+        val queriesBefore = historyQueries
+
+        viewModel.refreshDevices()
+        runCurrent()
+        assertTrue(viewModel.uiState.value.isRefreshingDevices)
+        assertEquals(queriesBefore + 1, historyQueries)
+        assertTrue(viewModel.uiState.value.scannedDevices.any { it.macAddress == "AA:BB:CC:DD:EE:02" })
+
+        // Duplicate call while refreshing is ignored
+        viewModel.refreshDevices()
+        runCurrent()
+        assertEquals(queriesBefore + 1, historyQueries)
+
+        // Minimum duration holds indicator until 500ms elapses
+        advanceTimeBy(499L)
+        runCurrent()
+        assertTrue(viewModel.uiState.value.isRefreshingDevices)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertFalse(viewModel.uiState.value.isRefreshingDevices)
+
+        // Subsequent refresh works again after auto-dismiss
+        viewModel.refreshDevices()
+        runCurrent()
+        assertTrue(viewModel.uiState.value.isRefreshingDevices)
+        assertEquals(queriesBefore + 2, historyQueries)
+
+        viewModel.clearForTest()
+    }
+
+    @Test
+    fun onForegroundPause_cancelsActiveDeviceRefreshAndResetsIndicator() = runTest(mainDispatcher) {
+        val viewModel = createViewModel(storage = FakeDeviceStorage(null))
+        runCurrent()
+        viewModel.onForegroundResume()
+        runCurrent()
+
+        viewModel.refreshDevices()
+        runCurrent()
+        assertTrue(viewModel.uiState.value.isRefreshingDevices)
+
+        viewModel.onForegroundPause()
+        runCurrent()
+        assertFalse(viewModel.uiState.value.isRefreshingDevices)
+
+        viewModel.onForegroundResume()
+        runCurrent()
+        assertFalse(viewModel.uiState.value.isRefreshingDevices)
 
         viewModel.clearForTest()
     }

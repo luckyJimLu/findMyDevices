@@ -31,4 +31,5 @@ data class FinderConfig(
     val staleDeviceTimeoutMs: Long = 12_000L,
     val gattRssiPollIntervalMs: Long = 350L,
     val bleAdSilenceFallbackMs: Long = 2_000L,
+    val deviceRefreshMinDurationMs: Long = 500L,
 )

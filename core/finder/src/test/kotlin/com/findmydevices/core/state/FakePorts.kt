@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 
@@ -33,13 +34,14 @@ class FakeClock(var nowMs: Long = 1_000L) : Clock {
 class FakeBleScanner : BleScanner {
     private val packets = MutableSharedFlow<BleAdvertisingPacket>(extraBufferCapacity = 64)
 
+    var closeImmediately: Boolean = false
     var startCount: Int = 0
         private set
     var stopCount: Int = 0
         private set
 
     override fun scanPackets(): Flow<BleAdvertisingPacket> =
-        packets
+        (if (closeImmediately) emptyFlow() else packets)
             .onStart { startCount += 1 }
             .onCompletion { stopCount += 1 }
 
@@ -51,7 +53,13 @@ class FakeBleScanner : BleScanner {
 class FakeHistoryProvider(
     var devices: List<HistoricalBleDevice> = emptyList(),
 ) : KnownDeviceHistoryProvider {
-    override fun getKnownDevices(profile: DeviceProfile): List<HistoricalBleDevice> = devices
+    var queryCount: Int = 0
+        private set
+
+    override fun getKnownDevices(profile: DeviceProfile): List<HistoricalBleDevice> {
+        queryCount += 1
+        return devices
+    }
 }
 
 class FakeYawSource(

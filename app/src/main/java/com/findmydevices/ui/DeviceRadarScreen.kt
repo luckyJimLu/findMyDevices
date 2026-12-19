@@ -176,11 +176,13 @@ fun DeviceRadarScreen(
                             modifier = Modifier.size(20.dp),
                         )
                     }
-                    Text(
-                        text = if (isUsingGattPolling) "已连接测距" else "近场广播测距",
-                        color = InkSecondary,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    if (isUsingGattPolling) {
+                        Text(
+                            text = "已连接",
+                            color = InkSecondary,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
 
                 Surface(
@@ -343,10 +345,10 @@ fun DeviceRadarScreen(
                 if (finderState == FinderState.SEARCHING) {
                     val pulseRadius = maxRadius * (0.12f + searchPulseProgress * 0.72f)
                     drawCircle(
-                        color = CautionAmber.copy(alpha = (1f - searchPulseProgress) * 0.35f),
+                        color = CautionAmber.copy(alpha = (1f - searchPulseProgress) * 0.50f),
                         radius = pulseRadius,
                         center = center,
-                        style = Stroke(width = 1.5.dp.toPx()),
+                        style = Stroke(width = 2.dp.toPx()),
                     )
                 }
 
@@ -437,51 +439,53 @@ fun DeviceRadarScreen(
             }
         }
 
-        // 底部主读数与行动指引（去除三列统计卡片）
+        // 底部主读数与行动指引（无信号时隐藏空占位与调试指标）
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 4.dp),
+                .padding(bottom = 8.dp),
             horizontalAlignment = Alignment.Start,
         ) {
-            val primaryReadout = if (finderState == FinderState.PROXIMITY_ALERT) {
-                "就在眼前"
-            } else {
-                RadarStatusMapper.formatApproxDistance(result?.estimatedDistance)
+            val primaryReadout = when {
+                finderState == FinderState.PROXIMITY_ALERT -> "就在眼前"
+                result != null -> RadarStatusMapper.formatApproxDistance(result.estimatedDistance)
+                else -> status.title
             }
             Text(
                 text = primaryReadout,
                 color = if (finderState == FinderState.PROXIMITY_ALERT) ProximityEmerald else InkPrimary,
                 style = MaterialTheme.typography.displaySmall.copy(
-                    fontSize = 40.sp,
+                    fontSize = 38.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFeatureSettings = "tnum",
                 ),
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = if (finderState == FinderState.PROXIMITY_ALERT) {
-                    status.subtitle
-                } else {
-                    "${status.title}，${status.subtitle}"
+                text = when {
+                    finderState == FinderState.PROXIMITY_ALERT -> status.subtitle
+                    result == null -> status.subtitle
+                    else -> "${status.title} · ${status.subtitle}"
                 },
                 color = InkSecondary,
                 style = MaterialTheme.typography.bodyMedium,
             )
-            Spacer(modifier = Modifier.height(14.dp))
-            HorizontalDivider(color = InstrumentDivider, thickness = 1.dp)
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                Text(
-                    text = "信号 ${RadarStatusMapper.formatRssi(result?.filteredRssi)}",
-                    color = InkTertiary,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                )
-                Text(
-                    text = "方向把握 ${RadarStatusMapper.formatConfidence(result?.directionConfidence)}",
-                    color = InkTertiary,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                )
+            if (result != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(color = InstrumentDivider, thickness = 1.dp)
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Text(
+                        text = "信号 ${RadarStatusMapper.formatRssi(result.filteredRssi)}",
+                        color = InkTertiary,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    )
+                    Text(
+                        text = "方向 ${RadarStatusMapper.formatConfidence(result.directionConfidence)}",
+                        color = InkTertiary,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    )
+                }
             }
         }
     }
