@@ -9,6 +9,7 @@ data class HistoricalBleDevice(
     val sourceLabel: String,
     val matchesActiveProfile: Boolean = true,
     val isBleCapable: Boolean = true,
+    val isConnectedAudioOutput: Boolean = false,
 )
 
 /**
@@ -23,8 +24,10 @@ data class BleAdvertisingPacket(
 )
 
 /**
- * 供设备选择列表展示的实时扫描或预置历史 BLE 设备视图模型。
- * [rssi] 为 `null` 表示已配对但暂未收到被动广播（选定后将尝试连接态 GATT RSSI 轮询）。
+ * 供设备选择列表展示的实时扫描或预置历史设备视图模型。
+ * [rssi] 为 `null` 表示已配对但暂未收到被动广播（BLE 设备选定后将尝试连接态 GATT RSSI 轮询）；
+ * [isBleCapable] 为 `false` 表示纯经典蓝牙（`[BR/EDR]`）已配对设备，仅用于可见性展示，不可选中进行 BLE 雷达追踪；
+ * [isConnectedAudioOutput] 为 `true` 表示当前已作为蓝牙 A2DP 音频输出连接，支持定向播放寻物音。
  */
 data class ScannedBleDevice(
     val macAddress: String,
@@ -35,6 +38,8 @@ data class ScannedBleDevice(
     val historySourceLabel: String?,
     val lastSeenMs: Long,
     val hasKnownName: Boolean = true,
+    val isBleCapable: Boolean = true,
+    val isConnectedAudioOutput: Boolean = false,
 )
 
 /**

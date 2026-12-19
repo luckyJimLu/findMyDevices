@@ -5,8 +5,8 @@ import com.findmydevices.core.model.ScannedBleDevice
 import com.findmydevices.core.profile.DeviceMatcher
 
 /**
- * 维护最近窗口内发现的 BLE 设备，预置并保留系统已配对 BLE 设备，
- * 保留粘性名称/画像元数据，并按“系统历史 > 激活画像 > 有名设备 > 首次发现顺序”稳定排列（不随实时 RSSI 跳动）。
+ * 维护最近窗口内发现的 BLE 设备，预置并增量同步系统已配对（BLE 与纯经典蓝牙）及后台连接设备，
+ * 保留粘性名称/画像元数据，并按“系统历史 > BLE 可测距 > 已连接音频 > 激活画像 > 有名设备 > 首次发现顺序”稳定排列。
  */
 class ScannedDeviceCache(
     private val staleTimeoutMs: Long = FinderConfig().staleDeviceTimeoutMs,
@@ -15,21 +15,63 @@ class ScannedDeviceCache(
     private val orderByMac = HashMap<String, Long>()
     private var nextOrder = 0L
 
-    fun seedHistoryDevices(historyDevices: List<ScannedBleDevice>): List<ScannedBleDevice> {
+    fun seedHistoryDevices(historyDevices: List<ScannedBleDevice>): List<ScannedBleDevice> =
+        syncHistoryDevices(historyDevices)
+
+    fun syncHistoryDevices(historyDevices: List<ScannedBleDevice>): List<ScannedBleDevice> {
+        val incomingByMac = LinkedHashMap<String, ScannedBleDevice>()
         for (device in historyDevices) {
             val normalizedMac = DeviceMatcher.normalizeMac(device.macAddress)
             if (normalizedMac.isBlank()) continue
-            if (!orderByMac.containsKey(normalizedMac)) {
-                orderByMac[normalizedMac] = nextOrder++
+            incomingByMac[normalizedMac] = device.copy(macAddress = normalizedMac)
+        }
+
+        val iterator = entries.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            val item = entry.value
+            if (item.isSystemPairedHistory && !incomingByMac.containsKey(entry.key)) {
+                if (item.lastSeenMs == 0L) {
+                    iterator.remove()
+                    orderByMac.remove(entry.key)
+                } else {
+                    entry.setValue(
+                        item.copy(
+                            isSystemPairedHistory = false,
+                            historySourceLabel = null,
+                            isConnectedAudioOutput = false,
+                        ),
+                    )
+                }
             }
-            if (!entries.containsKey(normalizedMac)) {
-                entries[normalizedMac] = device.copy(
-                    macAddress = normalizedMac,
+        }
+
+        for ((mac, incoming) in incomingByMac) {
+            if (!orderByMac.containsKey(mac)) {
+                orderByMac[mac] = nextOrder++
+            }
+            val existing = entries[mac]
+            if (existing == null) {
+                entries[mac] = incoming.copy(
+                    macAddress = mac,
                     rssi = null,
                     lastSeenMs = 0L,
+                    isSystemPairedHistory = true,
+                )
+            } else {
+                val hasObservedLiveBle = existing.lastSeenMs > 0L
+                entries[mac] = existing.copy(
+                    displayName = if (incoming.hasKnownName) incoming.displayName else existing.displayName,
+                    hasKnownName = existing.hasKnownName || incoming.hasKnownName,
+                    matchesActiveProfile = existing.matchesActiveProfile || incoming.matchesActiveProfile,
+                    isSystemPairedHistory = true,
+                    historySourceLabel = incoming.historySourceLabel ?: existing.historySourceLabel,
+                    isBleCapable = if (hasObservedLiveBle) true else incoming.isBleCapable,
+                    isConnectedAudioOutput = incoming.isConnectedAudioOutput,
                 )
             }
         }
+
         return sortedSnapshot()
     }
 
@@ -73,6 +115,8 @@ class ScannedDeviceCache(
     private fun sortedSnapshot(): List<ScannedBleDevice> =
         entries.values.sortedWith(
             compareByDescending<ScannedBleDevice> { it.isSystemPairedHistory }
+                .thenByDescending { it.isBleCapable }
+                .thenByDescending { it.isConnectedAudioOutput }
                 .thenByDescending { it.matchesActiveProfile }
                 .thenByDescending { it.hasKnownName }
                 .thenBy { orderByMac[it.macAddress] ?: Long.MAX_VALUE },
@@ -90,6 +134,8 @@ class ScannedDeviceCache(
             matchesActiveProfile = existing.matchesActiveProfile || incoming.matchesActiveProfile,
             isSystemPairedHistory = existing.isSystemPairedHistory || incoming.isSystemPairedHistory,
             historySourceLabel = incoming.historySourceLabel ?: existing.historySourceLabel,
+            isBleCapable = existing.isBleCapable || incoming.isBleCapable,
+            isConnectedAudioOutput = existing.isConnectedAudioOutput || incoming.isConnectedAudioOutput,
         )
     }
 }

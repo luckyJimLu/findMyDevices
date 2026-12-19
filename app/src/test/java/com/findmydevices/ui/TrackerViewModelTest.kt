@@ -9,6 +9,7 @@ import com.findmydevices.core.model.FinderState
 import com.findmydevices.core.model.HistoricalBleDevice
 import com.findmydevices.core.model.SavedTargetDevice
 import com.findmydevices.core.model.ScannedBleDevice
+import com.findmydevices.core.port.AudioDeviceRinger
 import com.findmydevices.core.port.BleScanner
 import com.findmydevices.core.port.Clock
 import com.findmydevices.core.port.DeviceStorage
@@ -121,23 +122,40 @@ class TrackerViewModelTest {
         Dispatchers.resetMain()
     }
 
+    private class FakeAudioDeviceRinger : AudioDeviceRinger {
+        private val _ringingMac = MutableStateFlow<String?>(null)
+        override val ringingMacAddress: StateFlow<String?> = _ringingMac.asStateFlow()
+
+        override fun startRinging(macAddress: String): Boolean {
+            _ringingMac.value = DeviceMatcher.normalizeMac(macAddress)
+            return true
+        }
+
+        override fun stopRinging() {
+            _ringingMac.value = null
+        }
+    }
+
     private fun createViewModel(
         storage: FakeDeviceStorage = FakeDeviceStorage(),
         history: List<HistoricalBleDevice> = emptyList(),
+        historyProvider: KnownDeviceHistoryProvider = KnownDeviceHistoryProvider { _: DeviceProfile -> history },
         scanner: FakeBleScanner = FakeBleScanner(),
         yawSource: FakeYawSource = FakeYawSource(),
         feedback: FakeFeedbackEngine = FakeFeedbackEngine(),
+        audioDeviceRinger: AudioDeviceRinger? = null,
     ): TrackerViewModel = TrackerViewModel(
         engineFactory = { scope ->
             TrackerEngine(
                 scope = scope,
                 bleScanner = scanner,
-                historyProvider = KnownDeviceHistoryProvider { _: DeviceProfile -> history },
+                historyProvider = historyProvider,
                 yawSource = yawSource,
                 feedbackEngine = feedback,
                 deviceStorage = storage,
                 clock = Clock { 1_000L },
                 activeProfile = DeviceProfiles.Fitbit,
+                audioDeviceRinger = audioDeviceRinger,
             )
         },
         activeProfileName = DeviceProfiles.Fitbit.displayName,
@@ -272,6 +290,92 @@ class TrackerViewModelTest {
         viewModel.resetCalibration()
         runCurrent()
         assertEquals(null, viewModel.uiState.value.calibrationSettings.customRefRssiAt1m)
+
+        viewModel.clearForTest()
+    }
+
+    @Test
+    fun selectDevice_ignoresClassicOnlyDeviceAndStaysOnDevicesTab() = runTest(mainDispatcher) {
+        val viewModel = createViewModel(storage = FakeDeviceStorage(null))
+        runCurrent()
+        assertEquals(AppTab.DEVICES, viewModel.uiState.value.selectedTab)
+
+        viewModel.selectDevice(
+            ScannedBleDevice(
+                macAddress = "04:88:E2:DE:A8:35",
+                displayName = "Powerbeats Wireless",
+                rssi = null,
+                matchesActiveProfile = false,
+                isSystemPairedHistory = true,
+                historySourceLabel = "系统已配对",
+                lastSeenMs = 0L,
+                isBleCapable = false,
+                isConnectedAudioOutput = true,
+            ),
+        )
+        runCurrent()
+
+        assertNull(viewModel.uiState.value.lockedDevice)
+        assertEquals(AppTab.DEVICES, viewModel.uiState.value.selectedTab)
+
+        viewModel.clearForTest()
+    }
+
+    @Test
+    fun resumeAndDevicesTab_refreshPairedDevicesAndToggleAudioRing() = runTest(mainDispatcher) {
+        var currentHistory = listOf(
+            HistoricalBleDevice("2A:07:98:4D:36:F1", "Selfie", "系统已配对", matchesActiveProfile = false, isBleCapable = true),
+        )
+        val ringer = FakeAudioDeviceRinger()
+        val viewModel = createViewModel(
+            storage = FakeDeviceStorage(null),
+            historyProvider = KnownDeviceHistoryProvider { currentHistory },
+            audioDeviceRinger = ringer,
+        )
+        runCurrent()
+        assertEquals(1, viewModel.uiState.value.scannedDevices.size)
+
+        viewModel.onForegroundResume()
+        runCurrent()
+        viewModel.onForegroundPause()
+        runCurrent()
+
+        currentHistory = listOf(
+            HistoricalBleDevice("2A:07:98:4D:36:F1", "Selfie", "系统已配对", matchesActiveProfile = false, isBleCapable = true),
+            HistoricalBleDevice("04:88:E2:DE:A8:35", "Powerbeats Wireless", "系统已配对", matchesActiveProfile = false, isBleCapable = false, isConnectedAudioOutput = true),
+        )
+        viewModel.onForegroundResume()
+        runCurrent()
+
+        assertEquals(2, viewModel.uiState.value.scannedDevices.size)
+        val beats = viewModel.uiState.value.scannedDevices[1]
+        assertEquals("04:88:E2:DE:A8:35", beats.macAddress)
+        assertFalse(beats.isBleCapable)
+        assertTrue(beats.isConnectedAudioOutput)
+
+        viewModel.toggleAudioRing(beats)
+        runCurrent()
+        assertEquals("04:88:E2:DE:A8:35", viewModel.uiState.value.ringingDeviceMac)
+
+        viewModel.toggleAudioRing(beats)
+        runCurrent()
+        assertNull(viewModel.uiState.value.ringingDeviceMac)
+
+        // Switching to DEVICES tab refreshes newly paired device without restarting session
+        currentHistory = currentHistory + HistoricalBleDevice(
+            "AA:BB:CC:DD:EE:88",
+            "Fitbit Charge",
+            "系统已配对",
+            matchesActiveProfile = true,
+            isBleCapable = true,
+        )
+        viewModel.selectTab(AppTab.FINDER)
+        runCurrent()
+        viewModel.selectTab(AppTab.DEVICES)
+        runCurrent()
+
+        assertEquals(3, viewModel.uiState.value.scannedDevices.size)
+        assertEquals("AA:BB:CC:DD:EE:88", viewModel.uiState.value.scannedDevices.first().macAddress)
 
         viewModel.clearForTest()
     }

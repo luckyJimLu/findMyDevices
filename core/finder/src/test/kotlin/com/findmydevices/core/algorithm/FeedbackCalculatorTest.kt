@@ -110,4 +110,51 @@ class FeedbackCalculatorTest {
         assertEquals(plain.size, harmonic.size)
         assertTrue(plain.indices.any { plain[it] != harmonic[it] })
     }
+
+    @Test
+    fun calculateRingRampGain_rampsSmoothlyFrom15PercentToFull() {
+        val g0 = FeedbackCalculator.calculateRingRampGain(cycleIndex = 0, rampCycles = 6)
+        val g3 = FeedbackCalculator.calculateRingRampGain(cycleIndex = 3, rampCycles = 6)
+        val g6 = FeedbackCalculator.calculateRingRampGain(cycleIndex = 6, rampCycles = 6)
+        val g10 = FeedbackCalculator.calculateRingRampGain(cycleIndex = 10, rampCycles = 6)
+
+        assertEquals(0.15, g0, 1e-6)
+        assertTrue(g3 > g0 && g3 < 1.0)
+        assertEquals(1.0, g6, 1e-6)
+        assertEquals(1.0, g10, 1e-6)
+    }
+
+    @Test
+    fun generateFinderChirpPcm_hasExpectedLengthFadeEnvelopeAndGainScaling() {
+        val quiet = FeedbackCalculator.generateFinderChirpPcm(
+            startFreqHz = 2_200.0,
+            endFreqHz = 3_600.0,
+            durationMs = 180,
+            gain = 0.2,
+            sampleRate = 44_100,
+        )
+        val loud = FeedbackCalculator.generateFinderChirpPcm(
+            startFreqHz = 2_200.0,
+            endFreqHz = 3_600.0,
+            durationMs = 180,
+            gain = 1.0,
+            sampleRate = 44_100,
+        )
+
+        assertEquals((44_100 * 180) / 1000, quiet.size)
+        assertEquals((44_100 * 180) / 1000, loud.size)
+        assertEquals(0, quiet.first().toInt())
+        assertEquals(0, quiet.last().toInt())
+        assertEquals(0, loud.first().toInt())
+        assertEquals(0, loud.last().toInt())
+
+        val quietMax = quiet.maxOf { abs(it.toInt()) }
+        val loudMax = loud.maxOf { abs(it.toInt()) }
+        val quietAllowed = (Short.MAX_VALUE * 0.85 * 0.2).toInt() + 1
+        val loudAllowed = (Short.MAX_VALUE * 0.85).toInt() + 1
+
+        assertTrue("Expected quietMax <= $quietAllowed, got $quietMax", quietMax <= quietAllowed)
+        assertTrue("Expected loudMax <= $loudAllowed, got $loudMax", loudMax <= loudAllowed)
+        assertTrue("Expected quietMax < loudMax, got $quietMax vs $loudMax", quietMax < loudMax)
+    }
 }

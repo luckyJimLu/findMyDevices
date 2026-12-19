@@ -106,4 +106,35 @@ class InitialLockDeciderTest {
             withOneProfileMatch,
         )
     }
+
+    @Test
+    fun decide_ignoresClassicOnlyHistoryEvenWhenMatchingProfile() {
+        val classicProfileMatch = HistoricalBleDevice(
+            macAddress = "04:88:E2:DE:A8:35",
+            name = "Fitbit Classic",
+            sourceLabel = "系统已配对",
+            matchesActiveProfile = true,
+            isBleCapable = false,
+        )
+
+        val onlyClassic = InitialLockDecider.decide(
+            savedTarget = null,
+            knownHistory = listOf(classicProfileMatch),
+            allowColdStartAutoLock = true,
+        )
+        assertEquals(InitialLockDecision.ShowPicker, onlyClassic)
+
+        val withBleMatch = InitialLockDecider.decide(
+            savedTarget = null,
+            knownHistory = listOf(classicProfileMatch, historyOne),
+            allowColdStartAutoLock = true,
+        )
+        assertEquals(
+            InitialLockDecision.Lock(
+                device = SavedTargetDevice("AA:BB:CC:DD:EE:01", "Fitbit Air"),
+                shouldPersist = true,
+            ),
+            withBleMatch,
+        )
+    }
 }

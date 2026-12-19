@@ -9,11 +9,13 @@ class ScannedDeviceCacheTest {
     private fun device(
         mac: String,
         displayName: String = "Dev-$mac",
-        rssi: Int,
+        rssi: Int?,
         hasKnownName: Boolean = true,
         isHistory: Boolean = false,
         matchesProfile: Boolean = false,
         lastSeenMs: Long = 1_000L,
+        isBleCapable: Boolean = true,
+        isConnectedAudioOutput: Boolean = false,
     ) = ScannedBleDevice(
         macAddress = mac,
         displayName = displayName,
@@ -23,6 +25,8 @@ class ScannedDeviceCacheTest {
         isSystemPairedHistory = isHistory,
         historySourceLabel = if (isHistory) "系统已配对" else null,
         lastSeenMs = lastSeenMs,
+        isBleCapable = isBleCapable,
+        isConnectedAudioOutput = isConnectedAudioOutput,
     )
 
     @Test
@@ -167,6 +171,69 @@ class ScannedDeviceCacheTest {
         assertEquals("AA:BB:CC:DD:EE:01", afterStale[0].macAddress)
         assertEquals(null, afterStale[0].rssi)
         assertEquals(-70, afterStale[1].rssi)
+    }
+
+    @Test
+    fun syncHistoryDevices_addsNewUpdatesExistingRemovesUnpairedAndPreservesLiveRssi() {
+        val cache = ScannedDeviceCache(staleTimeoutMs = 12_000L)
+        val initial = cache.syncHistoryDevices(
+            listOf(
+                device("AA:00:00:00:00:02", "Classic Beats", rssi = null, isHistory = true, isBleCapable = false, lastSeenMs = 0L),
+                device("AA:00:00:00:00:01", "Selfie", rssi = null, isHistory = true, isBleCapable = true, lastSeenMs = 0L),
+            ),
+        )
+        assertEquals(listOf("AA:00:00:00:00:01", "AA:00:00:00:00:02"), initial.map { it.macAddress })
+
+        // Live BLE packet for A and nearby non-history C
+        cache.upsertAndPrune(device("AA:00:00:00:00:01", "Selfie", rssi = -58, isHistory = true, lastSeenMs = 1_500L), 1_500L)
+        cache.upsertAndPrune(device("AA:00:00:00:00:03", "Nearby BLE", rssi = -70, isHistory = false, lastSeenMs = 1_500L), 1_500L)
+
+        // Refresh history: rename A, remove silent B, add connected Classic audio D and disconnected Classic E
+        val synced = cache.syncHistoryDevices(
+            listOf(
+                device("AA:00:00:00:00:05", "Classic Off", rssi = null, isHistory = true, isBleCapable = false, isConnectedAudioOutput = false, lastSeenMs = 0L),
+                device("AA:00:00:00:00:04", "Powerbeats", rssi = null, isHistory = true, isBleCapable = false, isConnectedAudioOutput = true, lastSeenMs = 0L),
+                device("AA:00:00:00:00:01", "Selfie-New", rssi = null, isHistory = true, isBleCapable = true, lastSeenMs = 0L),
+            ),
+        )
+        assertEquals(
+            listOf(
+                "AA:00:00:00:00:01",
+                "AA:00:00:00:00:04",
+                "AA:00:00:00:00:05",
+                "AA:00:00:00:00:03",
+            ),
+            synced.map { it.macAddress },
+        )
+        assertEquals("Selfie-New", synced[0].displayName)
+        assertEquals(-58, synced[0].rssi)
+        assertEquals(1_500L, synced[0].lastSeenMs)
+        assertTrue(synced[0].isBleCapable)
+        assertEquals(true, synced[1].isConnectedAudioOutput)
+        assertEquals(false, synced[1].isBleCapable)
+        assertEquals(false, synced[2].isConnectedAudioOutput)
+
+        // Unpairing A while it still has live BLE packets demotes it instead of dropping immediately
+        val demoted = cache.syncHistoryDevices(
+            listOf(
+                device("AA:00:00:00:00:04", "Powerbeats", rssi = null, isHistory = true, isBleCapable = false, isConnectedAudioOutput = true, lastSeenMs = 0L),
+            ),
+        )
+        val deviceA = demoted.first { it.macAddress == "AA:00:00:00:00:01" }
+        assertEquals(false, deviceA.isSystemPairedHistory)
+        assertEquals(null, deviceA.historySourceLabel)
+        assertEquals(false, deviceA.isConnectedAudioOutput)
+        assertEquals(-58, deviceA.rssi)
+
+        // Receiving a live BLE packet for Classic-seeded D upgrades isBleCapable while keeping isConnectedAudioOutput
+        val upgraded = cache.upsertAndPrune(
+            device("AA:00:00:00:00:04", "Powerbeats", rssi = -62, isHistory = false, isBleCapable = true, isConnectedAudioOutput = false, lastSeenMs = 2_000L),
+            nowMs = 2_000L,
+        )
+        val deviceD = upgraded.first { it.macAddress == "AA:00:00:00:00:04" }
+        assertTrue(deviceD.isBleCapable)
+        assertTrue(deviceD.isConnectedAudioOutput)
+        assertTrue(deviceD.isSystemPairedHistory)
     }
 
     @Test

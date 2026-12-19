@@ -112,7 +112,9 @@ fun TrackerHostScreen(
                     devices = uiState.scannedDevices,
                     lockedDevice = uiState.lockedDevice,
                     activeProfileName = uiState.activeProfileName,
+                    ringingDeviceMac = uiState.ringingDeviceMac,
                     onSelectDevice = viewModel::selectDevice,
+                    onToggleAudioRing = viewModel::toggleAudioRing,
                     onForgetDevice = viewModel::forgetSavedDevice,
                 )
 

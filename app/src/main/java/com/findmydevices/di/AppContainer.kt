@@ -7,6 +7,7 @@ import com.findmydevices.bluetooth.SystemBluetoothHistoryHelper
 import com.findmydevices.core.model.DeviceProfile
 import com.findmydevices.core.model.DeviceProfiles
 import com.findmydevices.core.model.FinderConfig
+import com.findmydevices.core.port.AudioDeviceRinger
 import com.findmydevices.core.port.BleScanner
 import com.findmydevices.core.port.CalibrationStorage
 import com.findmydevices.core.port.Clock
@@ -18,6 +19,7 @@ import com.findmydevices.core.port.YawSource
 import com.findmydevices.core.state.TrackerEngine
 import com.findmydevices.data.AndroidClock
 import com.findmydevices.data.DataStoreDeviceStorage
+import com.findmydevices.feedback.AndroidAudioDeviceRinger
 import com.findmydevices.feedback.ProximityBeeper
 import com.findmydevices.sensor.SensorYawProvider
 import kotlinx.coroutines.CoroutineScope
@@ -48,6 +50,13 @@ class AppContainer(context: Context) {
             yawProvider = { yawSource.currentYawDeg.value },
         )
 
+    fun createAudioDeviceRinger(scope: CoroutineScope): AudioDeviceRinger =
+        AndroidAudioDeviceRinger(
+            context = appContext,
+            scope = scope,
+            clock = clock,
+        )
+
     fun createTrackerEngine(scope: CoroutineScope): TrackerEngine =
         TrackerEngine(
             scope = scope,
@@ -61,5 +70,6 @@ class AppContainer(context: Context) {
             config = finderConfig,
             calibrationStorage = calibrationStorage,
             connectedRssiPoller = connectedRssiPoller,
+            audioDeviceRinger = createAudioDeviceRinger(scope),
         )
 }

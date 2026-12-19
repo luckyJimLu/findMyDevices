@@ -25,22 +25,25 @@ class TrackerEngineTest {
     private fun TestScope.createEngine(
         storage: FakeDeviceStorage = FakeDeviceStorage(),
         history: List<HistoricalBleDevice> = emptyList(),
+        historyProvider: FakeHistoryProvider = FakeHistoryProvider(history),
         scanner: FakeBleScanner = FakeBleScanner(),
         yawSource: FakeYawSource = FakeYawSource(),
         feedback: FakeFeedbackEngine = FakeFeedbackEngine(),
         clock: FakeClock = FakeClock(),
         calibrationStorage: FakeCalibrationStorage? = null,
         connectedRssiPoller: FakeConnectedRssiPoller? = null,
+        audioDeviceRinger: FakeAudioDeviceRinger? = null,
     ): TrackerEngine = TrackerEngine(
         scope = backgroundScope,
         bleScanner = scanner,
-        historyProvider = FakeHistoryProvider(history),
+        historyProvider = historyProvider,
         yawSource = yawSource,
         feedbackEngine = feedback,
         deviceStorage = storage,
         clock = clock,
         calibrationStorage = calibrationStorage,
         connectedRssiPoller = connectedRssiPoller,
+        audioDeviceRinger = audioDeviceRinger,
     )
 
     @Test
@@ -384,20 +387,176 @@ class TrackerEngineTest {
     }
 
     @Test
-    fun coldStart_preSeedsBleCapablePairedDevicesAndSkipsClassicOnly() = runTest {
+    fun coldStart_preSeedsAllPairedDevicesWithBleFirstAndMarksClassicNonBle() = runTest {
         val storage = FakeDeviceStorage(null)
         val history = listOf(
+            HistoricalBleDevice("04:88:E2:DE:A8:35", "Powerbeats Wireless", "系统已配对", matchesActiveProfile = false, isBleCapable = false, isConnectedAudioOutput = true),
             HistoricalBleDevice("2A:07:98:4D:36:F1", "Selfie", "系统已配对", matchesActiveProfile = false, isBleCapable = true),
-            HistoricalBleDevice("10:71:FA:80:9B:9A", "一加 11", "系统已配对", matchesActiveProfile = false, isBleCapable = false),
         )
         val engine = createEngine(storage = storage, history = history)
         runCurrent()
 
+        assertEquals(2, engine.scannedDevices.value.size)
+        val bleDevice = engine.scannedDevices.value[0]
+        val classicDevice = engine.scannedDevices.value[1]
+        assertEquals("2A:07:98:4D:36:F1", bleDevice.macAddress)
+        assertTrue(bleDevice.isBleCapable)
+        assertNull(bleDevice.rssi)
+
+        assertEquals("04:88:E2:DE:A8:35", classicDevice.macAddress)
+        assertEquals("Powerbeats Wireless", classicDevice.displayName)
+        assertTrue(classicDevice.isSystemPairedHistory)
+        assertFalse(classicDevice.isBleCapable)
+        assertTrue(classicDevice.isConnectedAudioOutput)
+        assertNull(classicDevice.rssi)
+    }
+
+    @Test
+    fun startSession_refreshesSystemHistoryOnForegroundResume() = runTest {
+        val provider = FakeHistoryProvider(
+            listOf(
+                HistoricalBleDevice("2A:07:98:4D:36:F1", "Selfie", "系统已配对", matchesActiveProfile = false, isBleCapable = true),
+            ),
+        )
+        val engine = createEngine(storage = FakeDeviceStorage(null), historyProvider = provider)
+        runCurrent()
         assertEquals(1, engine.scannedDevices.value.size)
-        val seeded = engine.scannedDevices.value.single()
-        assertEquals("2A:07:98:4D:36:F1", seeded.macAddress)
-        assertEquals("Selfie", seeded.displayName)
-        assertNull(seeded.rssi)
+
+        engine.startSession()
+        runCurrent()
+        engine.stopSession()
+        runCurrent()
+
+        provider.devices = listOf(
+            HistoricalBleDevice("2A:07:98:4D:36:F1", "Selfie", "系统已配对", matchesActiveProfile = false, isBleCapable = true),
+            HistoricalBleDevice("04:88:E2:DE:A8:35", "Powerbeats Wireless", "系统已配对", matchesActiveProfile = false, isBleCapable = false, isConnectedAudioOutput = true),
+            HistoricalBleDevice("AA:BB:CC:DD:EE:99", "Fitbit Charge", "系统已配对", matchesActiveProfile = true, isBleCapable = true),
+        )
+        engine.startSession()
+        runCurrent()
+
+        assertEquals(
+            listOf("AA:BB:CC:DD:EE:99", "2A:07:98:4D:36:F1", "04:88:E2:DE:A8:35"),
+            engine.scannedDevices.value.map { it.macAddress },
+        )
+        assertFalse(engine.scannedDevices.value.last().isBleCapable)
+        assertNull(engine.lockedDevice.value)
+
+        // Removing Powerbeats from system history removes it on next resume
+        engine.stopSession()
+        runCurrent()
+        provider.devices = listOf(
+            HistoricalBleDevice("2A:07:98:4D:36:F1", "Selfie", "系统已配对", matchesActiveProfile = false, isBleCapable = true),
+            HistoricalBleDevice("AA:BB:CC:DD:EE:99", "Fitbit Charge", "系统已配对", matchesActiveProfile = true, isBleCapable = true),
+        )
+        engine.startSession()
+        runCurrent()
+
+        assertEquals(2, engine.scannedDevices.value.size)
+        assertTrue(engine.scannedDevices.value.none { it.macAddress == "04:88:E2:DE:A8:35" })
+    }
+
+    @Test
+    fun lockAndSaveDevice_ignoresNonBleClassicDevice() = runTest {
+        val storage = FakeDeviceStorage(null)
+        val engine = createEngine(storage = storage)
+        runCurrent()
+
+        engine.lockAndSaveDevice(
+            ScannedBleDevice(
+                macAddress = "04:88:E2:DE:A8:35",
+                displayName = "Powerbeats Wireless",
+                rssi = null,
+                matchesActiveProfile = false,
+                isSystemPairedHistory = true,
+                historySourceLabel = "系统已配对",
+                lastSeenMs = 0L,
+                isBleCapable = false,
+                isConnectedAudioOutput = true,
+            ),
+        )
+        runCurrent()
+
+        assertNull(engine.lockedDevice.value)
+        assertEquals(0, storage.saveCalls)
+    }
+
+    @Test
+    fun toggleAudioRing_startsStopsSilencesBleFeedbackAndStopsOnSessionPauseOrLock() = runTest {
+        val beatsMac = "04:88:E2:DE:A8:35"
+        val bleMac = "AA:BB:CC:DD:EE:11"
+        val ringer = FakeAudioDeviceRinger()
+        val feedback = FakeFeedbackEngine()
+        val scanner = FakeBleScanner()
+        val storage = FakeDeviceStorage(SavedTargetDevice(bleMac, "Fitbit Air"))
+        val provider = FakeHistoryProvider(
+            listOf(
+                HistoricalBleDevice(beatsMac, "Powerbeats Wireless", "系统已配对", matchesActiveProfile = false, isBleCapable = false, isConnectedAudioOutput = true),
+            ),
+        )
+        val engine = createEngine(
+            storage = storage,
+            historyProvider = provider,
+            scanner = scanner,
+            feedback = feedback,
+            audioDeviceRinger = ringer,
+        )
+        runCurrent()
+        engine.startSession()
+        runCurrent()
+
+        val beatsDevice = engine.scannedDevices.value.single()
+        assertFalse(
+            engine.toggleAudioRing(
+                beatsDevice.copy(isConnectedAudioOutput = false),
+            ),
+        )
+        assertEquals(0, ringer.startCount)
+
+        // Start ringing on connected Classic audio device
+        assertTrue(engine.toggleAudioRing(beatsDevice))
+        assertEquals(1, ringer.startCount)
+        assertEquals(beatsMac, engine.ringingDeviceMac.value)
+        assertNull(feedback.lastSignal)
+
+        // Incoming BLE packets do not push feedback while ringing audio
+        val historySizeBeforePacket = feedback.signalHistory.size
+        scanner.emit(BleAdvertisingPacket(bleMac, "Fitbit Air", rssi = -60, timestampMs = 1_500L))
+        runCurrent()
+        assertEquals(historySizeBeforePacket, feedback.signalHistory.size)
+
+        // Toggling same MAC stops ringing
+        assertFalse(engine.toggleAudioRing(beatsDevice))
+        assertEquals(1, ringer.stopCount)
+        assertNull(engine.ringingDeviceMac.value)
+
+        // Start again and verify stopSession stops ringing
+        assertTrue(engine.toggleAudioRing(beatsDevice))
+        assertEquals(beatsMac, engine.ringingDeviceMac.value)
+        engine.stopSession()
+        runCurrent()
+        assertEquals(2, ringer.stopCount)
+        assertNull(engine.ringingDeviceMac.value)
+
+        // Start again and verify locking a BLE device stops ringing
+        engine.startSession()
+        runCurrent()
+        assertTrue(engine.toggleAudioRing(beatsDevice))
+        engine.lockAndSaveDevice(
+            ScannedBleDevice(
+                macAddress = "AA:BB:CC:DD:EE:22",
+                displayName = "Fitbit Charge",
+                rssi = -65,
+                matchesActiveProfile = true,
+                isSystemPairedHistory = false,
+                historySourceLabel = null,
+                lastSeenMs = 2_000L,
+                isBleCapable = true,
+            ),
+        )
+        runCurrent()
+        assertEquals(3, ringer.stopCount)
+        assertNull(engine.ringingDeviceMac.value)
     }
 
     @Test

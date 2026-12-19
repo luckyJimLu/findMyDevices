@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,6 +60,13 @@ internal fun filterSelectableDevices(
         devices.filter { it.hasKnownName || it.isSystemPairedHistory || it.matchesActiveProfile }
     }
 
+internal fun formatDeviceStatusText(device: ScannedBleDevice): String =
+    when {
+        !device.isBleCapable -> "仅经典蓝牙"
+        device.rssi != null -> "${device.rssi} dBm"
+        else -> "已连接"
+    }
+
 @Composable
 fun DevicesScreen(
     devices: List<ScannedBleDevice>,
@@ -66,6 +75,8 @@ fun DevicesScreen(
     onSelectDevice: (ScannedBleDevice) -> Unit,
     onForgetDevice: () -> Unit,
     modifier: Modifier = Modifier,
+    ringingDeviceMac: String? = null,
+    onToggleAudioRing: (ScannedBleDevice) -> Unit = {},
 ) {
     var showUnnamedDevices by remember { mutableStateOf(false) }
 
@@ -167,7 +178,9 @@ fun DevicesScreen(
                         devices = pairedDevices,
                         currentLockedMac = lockedDevice?.macAddress,
                         activeProfileName = activeProfileName,
+                        ringingDeviceMac = ringingDeviceMac,
                         onSelectDevice = onSelectDevice,
+                        onToggleAudioRing = onToggleAudioRing,
                     )
                 }
             }
@@ -247,7 +260,9 @@ fun DevicesScreen(
                             devices = nearbyDevices,
                             currentLockedMac = lockedDevice?.macAddress,
                             activeProfileName = activeProfileName,
+                            ringingDeviceMac = ringingDeviceMac,
                             onSelectDevice = onSelectDevice,
+                            onToggleAudioRing = onToggleAudioRing,
                         )
                     }
                 }
@@ -271,7 +286,9 @@ private fun GroupedDeviceList(
     devices: List<ScannedBleDevice>,
     currentLockedMac: String?,
     activeProfileName: String,
+    ringingDeviceMac: String?,
     onSelectDevice: (ScannedBleDevice) -> Unit,
+    onToggleAudioRing: (ScannedBleDevice) -> Unit,
 ) {
     Surface(
         color = InstrumentSurface,
@@ -286,7 +303,9 @@ private fun GroupedDeviceList(
                     device = device,
                     activeProfileName = activeProfileName,
                     isSelected = isSelected,
+                    ringingDeviceMac = ringingDeviceMac,
                     onClick = { onSelectDevice(device) },
+                    onToggleAudioRing = { onToggleAudioRing(device) },
                 )
                 if (index < devices.lastIndex) {
                     HorizontalDivider(
@@ -305,17 +324,25 @@ private fun DeviceRow(
     device: ScannedBleDevice,
     activeProfileName: String,
     isSelected: Boolean,
+    ringingDeviceMac: String?,
     onClick: () -> Unit,
+    onToggleAudioRing: () -> Unit,
 ) {
+    val isSelectable = device.isBleCapable
+    val canRingAudio = !device.isBleCapable && device.isConnectedAudioOutput
+    val isRinging = canRingAudio && DeviceMatcher.isSameMac(device.macAddress, ringingDeviceMac)
+    val titleColor = if (isSelectable || canRingAudio) InkPrimary else InkTertiary
+
     val subtitle = buildString {
         append(device.macAddress)
-        if (device.matchesActiveProfile) {
+        if (isSelectable && device.matchesActiveProfile) {
             append("  $activeProfileName")
         }
     }
     val rssi = device.rssi
-    val rssiText = if (rssi != null) "$rssi dBm" else "已连接"
+    val rssiText = formatDeviceStatusText(device)
     val rssiColor = when {
+        !isSelectable -> InkTertiary
         rssi == null -> InkSecondary
         rssi >= -65 -> ProximityEmerald
         else -> InkSecondary
@@ -324,7 +351,7 @@ private fun DeviceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(enabled = isSelectable, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -332,9 +359,9 @@ private fun DeviceRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = device.displayName,
-                color = InkPrimary,
+                color = titleColor,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (isSelected && isSelectable) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -346,23 +373,76 @@ private fun DeviceRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!isSelectable) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = when {
+                        isRinging -> "正在向耳机渐强播放寻物音…"
+                        canRingAudio -> "仅经典蓝牙 · 已连接音频，可响铃定位"
+                        else -> "未连接音频，暂不支持 BLE 寻物"
+                    },
+                    color = when {
+                        isRinging -> SignalCobalt
+                        canRingAudio -> InkSecondary
+                        else -> InkTertiary
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = rssiText,
-                color = rssiColor,
-                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.Medium,
-            )
-            if (isSelected) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "当前已选",
-                    tint = SignalCobalt,
-                    modifier = Modifier.size(18.dp),
+        if (canRingAudio) {
+            Surface(
+                color = if (isRinging) {
+                    DangerCrimson.copy(alpha = 0.12f)
+                } else {
+                    SignalCobalt.copy(alpha = 0.10f)
+                },
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.clickable(onClick = onToggleAudioRing),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (isRinging) {
+                            Icons.Rounded.Stop
+                        } else {
+                            Icons.AutoMirrored.Rounded.VolumeUp
+                        },
+                        contentDescription = if (isRinging) "停止响铃" else "播放寻物音",
+                        tint = if (isRinging) DangerCrimson else SignalCobalt,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isRinging) "停止响铃" else "播放寻物音",
+                        color = if (isRinging) DangerCrimson else SignalCobalt,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = rssiText,
+                    color = rssiColor,
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Medium,
                 )
+                if (isSelected && isSelectable) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "当前已选",
+                        tint = SignalCobalt,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }

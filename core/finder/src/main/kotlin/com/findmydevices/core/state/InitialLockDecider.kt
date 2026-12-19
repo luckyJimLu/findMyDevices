@@ -33,7 +33,7 @@ object InitialLockDecider {
         }
 
         if (allowColdStartAutoLock) {
-            val profileMatches = knownHistory.filter { it.matchesActiveProfile }
+            val profileMatches = knownHistory.filter { it.isBleCapable && it.matchesActiveProfile }
             if (profileMatches.size == 1) {
                 val only = profileMatches.first()
                 return InitialLockDecision.Lock(

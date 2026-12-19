@@ -43,6 +43,7 @@ data class TrackerUiState(
     val calibrationSettings: CalibrationSettings = CalibrationSettings(),
     val activeConfig: FinderConfig = FinderConfig(),
     val isUsingGattPolling: Boolean = false,
+    val ringingDeviceMac: String? = null,
 )
 
 /**
@@ -77,6 +78,7 @@ class TrackerViewModel internal constructor(
         val settings: CalibrationSettings,
         val activeConfig: FinderConfig,
         val isUsingGattPolling: Boolean,
+        val ringingDeviceMac: String?,
     )
 
     init {
@@ -126,11 +128,13 @@ class TrackerViewModel internal constructor(
         engine.calibrationSettings,
         engine.activeConfig,
         engine.isUsingGattPolling,
-    ) { settings, config, usingGatt ->
+        engine.ringingDeviceMac,
+    ) { settings, config, usingGatt, ringingMac ->
         CalibrationSnapshot(
             settings = settings,
             activeConfig = config,
             isUsingGattPolling = usingGatt,
+            ringingDeviceMac = ringingMac,
         )
     }
 
@@ -153,6 +157,7 @@ class TrackerViewModel internal constructor(
             calibrationSettings = calSnap.settings,
             activeConfig = calSnap.activeConfig,
             isUsingGattPolling = calSnap.isUsingGattPolling,
+            ringingDeviceMac = calSnap.ringingDeviceMac,
         )
     }.stateIn(
         scope = engineScope,
@@ -173,12 +178,20 @@ class TrackerViewModel internal constructor(
     }
 
     fun selectTab(tab: AppTab) {
+        if (tab == AppTab.DEVICES) {
+            engine.refreshKnownDevices()
+        }
         selectedTab.value = tab
     }
 
     fun selectDevice(device: ScannedBleDevice) {
+        if (!device.isBleCapable) return
         engine.lockAndSaveDevice(device)
         selectedTab.value = AppTab.FINDER
+    }
+
+    fun toggleAudioRing(device: ScannedBleDevice) {
+        engine.toggleAudioRing(device)
     }
 
     fun forgetSavedDevice() {

@@ -13,6 +13,7 @@ import com.findmydevices.core.model.FinderState
 import com.findmydevices.core.model.HistoricalBleDevice
 import com.findmydevices.core.model.SavedTargetDevice
 import com.findmydevices.core.model.ScannedBleDevice
+import com.findmydevices.core.port.AudioDeviceRinger
 import com.findmydevices.core.port.BleScanner
 import com.findmydevices.core.port.CalibrationStorage
 import com.findmydevices.core.port.Clock
@@ -47,6 +48,7 @@ class TrackerEngine(
     private val directionFinder: BleDirectionFinder = BleDirectionFinder(config),
     private val calibrationStorage: CalibrationStorage? = null,
     private val connectedRssiPoller: ConnectedRssiPoller? = null,
+    private val audioDeviceRinger: AudioDeviceRinger? = null,
 ) {
     private val stateLock = Any()
     private val scannedDeviceCache = ScannedDeviceCache(config.staleDeviceTimeoutMs)
@@ -87,6 +89,7 @@ class TrackerEngine(
     val isMuted: StateFlow<Boolean> = feedbackEngine.isMuted
     val isSensorAccuracyUnreliable: StateFlow<Boolean> = yawSource.isAccuracyUnreliable
     val currentYawDeg: StateFlow<Float> = yawSource.currentYawDeg
+    val ringingDeviceMac: StateFlow<String?> = audioDeviceRinger?.ringingMacAddress ?: MutableStateFlow(null)
 
     init {
         if (calibrationStorage != null) {
@@ -98,27 +101,7 @@ class TrackerEngine(
         }
 
         scope.launch {
-            val history = historyProvider.getKnownDevices(activeProfile)
-            systemHistoryMap = history.associateBy { DeviceMatcher.normalizeMac(it.macAddress) }
-            val preSeeded = history
-                .filter { it.isBleCapable }
-                .map {
-                    ScannedBleDevice(
-                        macAddress = DeviceMatcher.normalizeMac(it.macAddress),
-                        displayName = it.name,
-                        rssi = null,
-                        matchesActiveProfile = it.matchesActiveProfile,
-                        isSystemPairedHistory = true,
-                        historySourceLabel = it.sourceLabel,
-                        lastSeenMs = 0L,
-                        hasKnownName = true,
-                    )
-                }
-            synchronized(stateLock) {
-                if (preSeeded.isNotEmpty()) {
-                    _scannedDevices.value = scannedDeviceCache.seedHistoryDevices(preSeeded)
-                }
-            }
+            val history = refreshSystemHistory()
 
             deviceStorage.savedTargetFlow.collect { saved ->
                 var deviceToPersist: SavedTargetDevice? = null
@@ -162,10 +145,53 @@ class TrackerEngine(
         }
     }
 
-    fun startSession() {
+    fun refreshKnownDevices() {
+        refreshSystemHistory()
+    }
+
+    private fun refreshSystemHistory(): List<HistoricalBleDevice> {
+        val history = historyProvider.getKnownDevices(activeProfile)
+        val historyMap = history.associateBy { DeviceMatcher.normalizeMac(it.macAddress) }
+        val seeded = history.map {
+            ScannedBleDevice(
+                macAddress = DeviceMatcher.normalizeMac(it.macAddress),
+                displayName = it.name,
+                rssi = null,
+                matchesActiveProfile = it.matchesActiveProfile,
+                isSystemPairedHistory = true,
+                historySourceLabel = it.sourceLabel,
+                lastSeenMs = 0L,
+                hasKnownName = true,
+                isBleCapable = it.isBleCapable,
+                isConnectedAudioOutput = it.isConnectedAudioOutput,
+            )
+        }
         synchronized(stateLock) {
-            if (isSessionActive) return
+            systemHistoryMap = historyMap
+            _scannedDevices.value = scannedDeviceCache.syncHistoryDevices(seeded)
+        }
+        val activeRingMac = audioDeviceRinger?.ringingMacAddress?.value
+        if (activeRingMac != null) {
+            val normalizedRingMac = DeviceMatcher.normalizeMac(activeRingMac)
+            if (historyMap[normalizedRingMac]?.isConnectedAudioOutput != true) {
+                audioDeviceRinger.stopRinging()
+            }
+        }
+        return history
+    }
+
+    fun startSession() {
+        val shouldStart = synchronized(stateLock) {
+            if (isSessionActive) return@synchronized false
             isSessionActive = true
+            true
+        }
+        if (!shouldStart) return
+
+        refreshSystemHistory()
+
+        synchronized(stateLock) {
+            if (!isSessionActive) return
             yawSource.start()
             feedbackEngine.start()
             scanJob = scope.launch {
@@ -190,11 +216,14 @@ class TrackerEngine(
         }
         jobsToCancel.first?.cancel()
         jobsToCancel.second?.cancel()
+        audioDeviceRinger?.stopRinging()
         yawSource.stop()
         feedbackEngine.stop()
     }
 
     fun lockAndSaveDevice(device: ScannedBleDevice) {
+        if (!device.isBleCapable) return
+        audioDeviceRinger?.stopRinging()
         val target = SavedTargetDevice(
             macAddress = DeviceMatcher.normalizeMac(device.macAddress),
             deviceName = device.displayName,
@@ -228,6 +257,18 @@ class TrackerEngine(
         scope.launch {
             deviceStorage.clearSavedDevice()
         }
+    }
+
+    fun toggleAudioRing(device: ScannedBleDevice): Boolean {
+        val ringer = audioDeviceRinger ?: return false
+        val mac = DeviceMatcher.normalizeMac(device.macAddress)
+        if (DeviceMatcher.isSameMac(ringer.ringingMacAddress.value, mac)) {
+            ringer.stopRinging()
+            return false
+        }
+        if (!device.isConnectedAudioOutput) return false
+        feedbackEngine.updateSignal(null)
+        return ringer.startRinging(mac)
     }
 
     fun toggleMute() {
@@ -322,7 +363,7 @@ class TrackerEngine(
         if (!isSessionActive) return
         val target = _lockedDevice.value ?: return
         val targetMac = target.macAddress
-        val isKnownHistory = systemHistoryMap.containsKey(targetMac)
+        val isKnownBleHistory = systemHistoryMap[targetMac]?.isBleCapable == true
         val silenceMs = _activeConfig.value.bleAdSilenceFallbackMs
         val pollIntervalMs = _activeConfig.value.gattRssiPollIntervalMs
 
@@ -330,7 +371,7 @@ class TrackerEngine(
             while (isActive) {
                 val lastPassiveMs = synchronized(stateLock) { lastTargetPassiveAdMs }
                 if (lastPassiveMs == null) {
-                    if (!isKnownHistory) {
+                    if (!isKnownBleHistory) {
                         delay(silenceMs)
                         val stillNoPassive = synchronized(stateLock) { lastTargetPassiveAdMs == null }
                         if (!stillNoPassive) continue
@@ -369,7 +410,9 @@ class TrackerEngine(
             _scannedDevices.value = scannedDeviceCache.updateLiveRssiIfPresent(currentTarget.macAddress, rssi, nowMs)
             result
         }
-        feedbackEngine.updateSignal(resultToEmit)
+        if (audioDeviceRinger?.ringingMacAddress?.value == null) {
+            feedbackEngine.updateSignal(resultToEmit)
+        }
     }
 
     private fun handlePacket(packet: BleAdvertisingPacket) {
@@ -395,6 +438,8 @@ class TrackerEngine(
             historySourceLabel = historyInfo?.sourceLabel,
             lastSeenMs = nowMs,
             hasKnownName = hasKnownName,
+            isBleCapable = true,
+            isConnectedAudioOutput = historyInfo?.isConnectedAudioOutput == true,
         )
 
         val resultToEmit = synchronized(stateLock) {
@@ -418,7 +463,7 @@ class TrackerEngine(
             }
         }
 
-        if (resultToEmit != null) {
+        if (resultToEmit != null && audioDeviceRinger?.ringingMacAddress?.value == null) {
             feedbackEngine.updateSignal(resultToEmit)
         }
     }

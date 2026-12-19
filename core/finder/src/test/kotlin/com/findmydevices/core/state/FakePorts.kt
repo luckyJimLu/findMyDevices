@@ -7,6 +7,7 @@ import com.findmydevices.core.model.FinderConfig
 import com.findmydevices.core.model.FinderResult
 import com.findmydevices.core.model.HistoricalBleDevice
 import com.findmydevices.core.model.SavedTargetDevice
+import com.findmydevices.core.port.AudioDeviceRinger
 import com.findmydevices.core.port.BleScanner
 import com.findmydevices.core.port.CalibrationStorage
 import com.findmydevices.core.port.Clock
@@ -183,5 +184,33 @@ class FakeConnectedRssiPoller : ConnectedRssiPoller {
 
     suspend fun emit(sample: ConnectedRssiSample) {
         samples.emit(sample)
+    }
+}
+
+class FakeAudioDeviceRinger(
+    var canRing: (String) -> Boolean = { true },
+) : AudioDeviceRinger {
+    private val _ringingMacAddress = MutableStateFlow<String?>(null)
+    override val ringingMacAddress: StateFlow<String?> = _ringingMacAddress.asStateFlow()
+
+    var startCount: Int = 0
+        private set
+    var stopCount: Int = 0
+        private set
+    var lastStartedMac: String? = null
+        private set
+
+    override fun startRinging(macAddress: String): Boolean {
+        val normalized = DeviceMatcher.normalizeMac(macAddress)
+        if (!canRing(normalized)) return false
+        startCount += 1
+        lastStartedMac = normalized
+        _ringingMacAddress.value = normalized
+        return true
+    }
+
+    override fun stopRinging() {
+        stopCount += 1
+        _ringingMacAddress.value = null
     }
 }
