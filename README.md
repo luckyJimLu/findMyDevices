@@ -5,7 +5,7 @@
 <h1 align="center">FindMyDevices</h1>
 
 <p align="center">
-  基于 <strong>BLE RSSI 卡尔曼滤波</strong> 与 <strong>姿态传感器融合</strong> 的离线 Android 近场定向寻物工具
+  基于 <strong>BLE RSSI 卡尔曼滤波</strong>、<strong>姿态传感器融合</strong> 与 <strong>定向响铃</strong> 的离线 Android 近场寻物工具
 </p>
 
 <p align="center">
@@ -23,14 +23,15 @@
   <img src="docs/assets/workflow.jpg" alt="扫描锁定 → 12 扇区定向 → 近场声振引导" width="100%" />
 </p>
 
-| ① 发现与锁定 | ② 12 扇区定向 | ③ 近场引导 |
+| ① 发现与锁定 | ② 12 扇区定向 | ③ 声振与响铃查找 |
 | --- | --- | --- |
-| 三级漏斗自动锁定：记忆设备 → 唯一命中已配对/连接设备 → 实时列表置顶 | 融合 `TYPE_ROTATION_VECTOR`（~50 Hz）与 2.4 GHz 人体遮挡衰减估计方位 | 44.1 kHz PCM 蜂鸣（频率/节奏随距离变化）+ ~0.5 m 线性马达震动，支持独立静音 |
+| 三级漏斗自动锁定：记忆设备 → 唯一命中已配对/连接设备 → 实时列表置顶 | 融合 `TYPE_ROTATION_VECTOR`（~50 Hz）与 2.4 GHz 人体遮挡衰减估计方位 | 手机端 44.1 kHz PCM 蜂鸣 + ~0.5 m 震动引导（支持独立静音）；已连接 A2DP 音频设备支持**定向响铃查找** |
 
 ---
 
 ## 核心特性
 
+- **按声音定向查找**：通过 `AudioTrack.setPreferredDevice()` 仅向目标已连接蓝牙 A2DP 设备（耳机/音箱等）输出响铃音频，目标未连接时绝不误触发手机外放。
 - **零定位权限、全流程离线**：仅使用蓝牙与姿态传感器，Manifest 声明 `neverForLocation`，无云端与账号依赖。
 - **纯 JVM 核心引擎**：算法与状态机隔离在 `:core:finder`，编译器阻断 `android.*` 侵入，支持秒级单元测试。
 - **可扩展设备画像**：通过 `DeviceProfile` 抽象匹配规则，首版内置 Fitbit 预设（可扩展任意 BLE 设备）。
